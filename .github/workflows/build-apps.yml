@@ -1,0 +1,81 @@
+name: Build Apps (Windows EXE + Android APK)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**/*.md'
+
+concurrency:
+  group: build-apps-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows:
+    name: Windows EXE (Setup + Portable)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      - name: Build web app
+        run: npm run build
+      - name: Generate app icon from SVG
+        run: node scripts/make-icon.mjs
+      - name: Build Windows installer + portable exe
+        run: npx electron-builder --win --publish never
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Theke-Daar-Khata-Windows
+          path: release/*.exe
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
+      - name: Install dependencies
+        run: npm ci
+      - name: Build web app
+        run: npm run build
+      - name: Add Android project (Capacitor)
+        run: npx cap add android
+      - name: Generate app icon + launcher icons
+        run: |
+          node scripts/make-icon.mjs
+          npx capacitor-assets generate --android
+      - name: Sync web app into Android project
+        run: npx cap sync android
+      - name: Build debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug
+      - name: Rename APK
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk Theke-Daar-Khata.apk
+      - name: Upload Android artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Theke-Daar-Khata-Android
+          path: Theke-Daar-Khata.apk
+          if-no-files-found: error
