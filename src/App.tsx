@@ -260,7 +260,7 @@ function Home(c: Ctx) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const attToday = state.attendance.filter(a => a.date === td && a.status !== 'absent').length;
+  const attToday = state.attendance.filter(a => a.date === td && !a.voided && a.status !== 'absent').length;
   const cashIn = sum(state.ownerPayments.filter(p => p.date === td && !p.voided).map(p => p.amount));
   const cashOut = sum(state.workerPayments.filter(p => p.date === td && !p.voided).map(p => p.amount))
     + sum(state.expenses.filter(e => e.date === td && !e.voided).map(e => e.amount));
@@ -376,15 +376,25 @@ function AttendanceView(c: Ctx) {
       const rate = resolveAttendanceRate(existing, s.rateHistory, w, date);
       const otRate = w.overtimeHourRate ?? Math.round(rate / 8);
       const amount = attendanceAmount(status, rate, { fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours ?? 1, overtimeHourRate: otRate });
-      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note };
+      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note, voided: false };
       if (existing) Object.assign(existing, rec); else s.attendance.push(rec);
     }, 'attendance', `${w.name} — ${date} — ${status}`);
+  };
+  /** Remove a wrongly-marked attendance (void, never hard-delete) with 8s Undo. Owner + Munshi; Viewer is blocked by kindForAction('attendance-void'). */
+  const voidAttendance = (workerId: string) => {
+    const w = state.workers.find(x => x.id === workerId)!;
+    if (isLocked(state, workerId, date)) { c.showToast(L.lockedPeriod); return; }
+    const id = state.attendance.find(a => a.workerId === workerId && a.date === date && !a.voided)?.id;
+    if (!id) return;
+    if (!confirm(L.removeAtt + '?')) return;
+    update(s => { s.attendance.find(a => a.id === id)!.voided = true; }, 'attendance-void', `${w.name} — ${date}`);
+    c.showToast('✓ ' + L.void, () => update(s => { s.attendance.find(a => a.id === id)!.voided = false; }, 'attendance-void-undo', `${w.name} — ${date}`));
   };
   const markAllFull = () => workers.forEach(w => setStatus(w.id, 'full'));
   const copyYesterday = () => {
     const y = new Date(date); y.setDate(y.getDate() - 1); const yd = y.toISOString().slice(0, 10);
     let n = 0;
-    workers.forEach(w => { const prev = state.attendance.find(a => a.workerId === w.id && a.date === yd); if (prev) { setStatus(w.id, prev.status, { fraction: prev.fraction, overtimeHours: prev.overtimeHours }); n++; } });
+    workers.forEach(w => { const prev = state.attendance.find(a => a.workerId === w.id && a.date === yd && !a.voided); if (prev) { setStatus(w.id, prev.status, { fraction: prev.fraction, overtimeHours: prev.overtimeHours }); n++; } });
     c.showToast(n ? `✓ ${n}` : L.empty);
   };
   const btns: { st: AttStatus; label: string }[] = [
@@ -407,9 +417,10 @@ function AttendanceView(c: Ctx) {
       <p className="small muted">{L.attendance}: {L.full} = {L.dailyRate} · {L.half} = {L.dailyRate} ÷ 2</p>
       {workers.map(w => {
         const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
-        const status: AttStatus = rec?.status ?? 'full'; // default Full Day
-        const rate = rec?.rateUsed ?? rateForDate(state.rateHistory, w.id, date, w.dailyRate);
-        const amount = rec?.amount ?? attendanceAmount('full', rate);
+        const activeRec = rec && !rec.voided ? rec : undefined; // voided = removed, counts as no record (default Full Day)
+        const status: AttStatus = activeRec?.status ?? 'full'; // default Full Day
+        const rate = activeRec?.rateUsed ?? rateForDate(state.rateHistory, w.id, date, w.dailyRate);
+        const amount = activeRec?.amount ?? attendanceAmount('full', rate);
         const led = workerLedger(state, w.id);
         const locked = isLocked(state, w.id, date);
         return (
@@ -422,29 +433,31 @@ function AttendanceView(c: Ctx) {
               <div className="att-amount">{fmtRs(amount)}</div>
             </div>
             <div className="att-meta num"><span>{L.dailyRate} <b>{fmtRs(rate)}</b></span><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span></div>
+            {rec?.voided && <div className="mt"><span className="chip chip-red">{L.void}</span> <span className="small muted">{L.removeAtt}</span></div>}
             <div className="att-btns mt">
               {btns.map(b => (
                 <button key={b.st} disabled={c.role === 'viewer'} className={'att-btn' + (status === b.st ? ' sel-' + b.st : '')} onClick={() => setStatus(w.id, b.st)}>{b.label}</button>
               ))}
             </div>
             <div className="row wrap mt">
-              <select className="input" disabled={c.role === 'viewer'} style={{ maxWidth: 170 }} value={status === 'fraction' ? String(rec?.fraction ?? '') : ''}
+              <select className="input" disabled={c.role === 'viewer'} style={{ maxWidth: 170 }} value={status === 'fraction' ? String(activeRec?.fraction ?? '') : ''}
                 onChange={e => e.target.value && setStatus(w.id, 'fraction', { fraction: Number(e.target.value) })}>
                 <option value="">{L.fraction}…</option><option value="0.3333">1/3</option><option value="0.25">1/4</option>
               </select>
               {status === 'overtime' && (
                 <label className="small">{L.overtime} (hours)
-                  <input className="input num" type="number" min="0" step="0.5" style={{ maxWidth: 110 }} value={rec?.overtimeHours ?? 1}
+                  <input className="input num" type="number" min="0" step="0.5" style={{ maxWidth: 110 }} value={activeRec?.overtimeHours ?? 1}
                     onChange={e => setStatus(w.id, 'overtime', { overtimeHours: Number(e.target.value) || 0 })} />
-                  <span className="muted num"> {fmtRs(rec?.overtimeHourRate ?? w.overtimeHourRate ?? Math.round(rate / 8))}/hr</span>
+                  <span className="muted num"> {fmtRs(activeRec?.overtimeHourRate ?? w.overtimeHourRate ?? Math.round(rate / 8))}/hr</span>
                   <input className="input num" type="number" min="0" aria-label="overtime hour rate" style={{ maxWidth: 110 }}
                     defaultValue={w.overtimeHourRate ?? Math.round(rate / 8)} disabled={c.role !== 'owner'}
                     onBlur={e => { const v = num(e.target.value); if (v) update(s2 => { s2.workers.find(x => x.id === w.id)!.overtimeHourRate = v; }, 'rate-change', `${w.name} overtime/hr`, fmtRs(w.overtimeHourRate ?? Math.round(rate / 8)), fmtRs(v)); }} />
                 </label>
               )}
-              <input className="input grow" placeholder={L.note} defaultValue={rec?.note ?? ''} disabled={c.role === 'viewer'}
-                onBlur={e => { if (e.target.value !== (rec?.note ?? '')) setStatus(w.id, status, { note: e.target.value }); }} />
-              {!rec && <button className="btn btn-sm btn-primary" onClick={() => setStatus(w.id, 'full')}>✓ {L.save}</button>}
+              <input className="input grow" placeholder={L.note} defaultValue={activeRec?.note ?? ''} disabled={c.role === 'viewer'}
+                onBlur={e => { if (e.target.value !== (activeRec?.note ?? '')) setStatus(w.id, status, { note: e.target.value }); }} />
+              {!activeRec && !rec?.voided && <button className="btn btn-sm btn-primary" onClick={() => setStatus(w.id, 'full')}>✓ {L.save}</button>}
+              {activeRec && <button className="btn btn-sm" disabled={c.role === 'viewer' || locked} onClick={() => voidAttendance(w.id)}>✕ {L.removeAtt}</button>}
             </div>
           </div>
         );
@@ -919,12 +932,18 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
   const owner = state.owners.find(o => o.id === personId);
   const w = state.workers.find(x => x.id === personId);
   const msg = buildMessage(state, personId, today());
+  /** Remove a wrongly-marked attendance from the ledger (void, never hard-delete) with 8s Undo. */
+  const voidAttendanceLedger = (aId: string, label: string) => {
+    if (!confirm(L.removeAtt + '?')) return;
+    update(s => { s.attendance.find(a => a.id === aId)!.voided = true; }, 'attendance-void', label);
+    c.showToast('✓ ' + L.void, () => update(s => { s.attendance.find(a => a.id === aId)!.voided = false; }, 'attendance-void-undo', label));
+  };
   const statement = () => {
     if (!msg) return;
     let rows = '';
     if (w) {
       rows = state.attendance.filter(a => a.workerId === w.id).sort((a, b) => a.date.localeCompare(b.date))
-        .map(a => `<tr><td>${a.date}</td><td>${a.status}</td><td>${fmtRs(a.rateUsed)}</td><td>${fmtRs(a.amount)}</td></tr>`).join('')
+        .map(a => `<tr><td>${a.date}</td><td>${a.status}${a.voided ? ' (VOID)' : ''}</td><td>${fmtRs(a.rateUsed)}</td><td>${a.voided ? '—' : fmtRs(a.amount)}</td></tr>`).join('')
         + state.workerPayments.filter(p => p.workerId === w.id).map(p => `<tr><td>${p.date}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
     } else if (owner) {
       rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
@@ -1020,8 +1039,10 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
       <div className="card"><h3>{L.ledger}</h3>
         {w && <>
           {state.attendance.filter(a => a.workerId === w.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 31).map(a => (
-            <div key={a.id} className="row wrap"><span className="grow num">{a.date}</span><span className="chip">{a.status}</span>
-              <span className="muted num small">{fmtRs(a.rateUsed)}</span><b className="num">{fmtRs(a.amount)}</b></div>
+            <div key={a.id} className={'row wrap ' + (a.voided ? 'voided' : '')}><span className="grow num">{a.date}</span><span className="chip">{a.status}</span>
+              <span className="muted num small">{fmtRs(a.rateUsed)}</span><b className="num">{fmtRs(a.amount)}</b>
+              {a.voided && <span className="chip chip-red">{L.void}</span>}
+              {!a.voided && c.role !== 'viewer' && <button className="btn btn-sm" onClick={() => voidAttendanceLedger(a.id, `${w.name} — ${a.date}`)}>✕ {L.removeAtt}</button>}</div>
           ))}
           {w.type === 'supplier' && state.expenses.filter(e => e.supplierId === w.id).map(e => (
             <div key={e.id} className={'row wrap ' + (e.voided ? 'voided' : '')}><span className="grow num">{e.date} · {e.category} {e.note}</span>
@@ -1054,7 +1075,7 @@ function SendQueue(c: Ctx) {
     const td = today(); let ids: string[] = [];
     if (mode === 'today') {
       const set = new Set<string>();
-      state.attendance.filter(a => a.date === td).forEach(a => set.add(a.workerId));
+      state.attendance.filter(a => a.date === td && !a.voided).forEach(a => set.add(a.workerId));
       state.workerPayments.filter(p => p.date === td && !p.voided).forEach(p => set.add(p.workerId));
       state.ownerPayments.filter(p => p.date === td && !p.voided).forEach(p => set.add(p.ownerId));
       state.expenses.filter(e => e.date === td && !e.voided && e.supplierId).forEach(e => set.add(e.supplierId!));
@@ -1195,7 +1216,7 @@ function Report(c: Ctx) {
     rows.push([], ['Person', 'Type', 'Earned/Bought', 'Paid', 'Balance', 'Full days', 'Half days']);
     state.workers.forEach(w => { const led = workerLedger(state, w.id); rows.push([w.name, w.type, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
     rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Rate used', 'Amount']);
-    state.attendance.forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.rateUsed, a.amount]));
+    state.attendance.filter(a => !a.voided).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.rateUsed, a.amount]));
     download('theke-daar-khata.csv', '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
   };
   const [month, setMonth] = useState(today().slice(0, 7));

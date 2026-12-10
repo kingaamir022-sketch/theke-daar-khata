@@ -16,6 +16,8 @@ export interface Attendance {
   id: string; workerId: string; projectId: string; date: string; status: AttStatus;
   fraction?: number; overtimeHours?: number; overtimeHourRate?: number;
   rateUsed: number; amount: number; note?: string;
+  /** Voided (removed by mistake-correction) — record stays visible, excluded from all totals. Never hard-deleted. */
+  voided?: boolean;
 }
 export interface OwnerPayment { id: string; projectId: string; ownerId: string; date: string; amount: number; method: string; note: string; voided: boolean; photo?: string }
 export interface WorkerPayment { id: string; workerId: string; projectId: string; date: string; amount: number; type: 'advance' | 'weekly' | 'final' | 'payment'; note: string; voided: boolean }

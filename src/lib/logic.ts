@@ -52,7 +52,7 @@ export const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 /** Worker ledger, calculated from records only. Void payments excluded. */
 export function workerLedger(state: AppState, workerId: string) {
   const w = state.workers.find(x => x.id === workerId);
-  const atts = state.attendance.filter(a => a.workerId === workerId);
+  const atts = state.attendance.filter(a => a.workerId === workerId && !a.voided);
   const pays = state.workerPayments.filter(p => p.workerId === workerId && !p.voided);
   const fullDays = atts.filter(a => a.status === 'full' || a.status === 'overtime').length;
   const halfDays = atts.filter(a => a.status === 'half').length;
@@ -72,7 +72,7 @@ export function projectTotals(state: AppState, project: Project) {
   const contractTotal = project.contractAmount + variations;
   const received = sum(state.ownerPayments.filter(p => p.projectId === project.id && !p.voided).map(p => p.amount));
   const remaining = contractTotal - received;
-  const labor = sum(state.attendance.filter(a => a.projectId === project.id).map(a => a.amount))
+  const labor = sum(state.attendance.filter(a => a.projectId === project.id && !a.voided).map(a => a.amount))
     + sum(state.workers.filter(w => w.projectId === project.id && w.kind === 'contract').map(w => w.contractTotal ?? 0));
   const material = sum(state.expenses.filter(e => e.projectId === project.id && !e.voided).map(e => e.amount));
   const profit = received - labor - material;
@@ -176,7 +176,8 @@ export function attendanceDayTotal(state: AppState, date: string, projectId?: st
   const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
   return sum(workers.map(w => {
     const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
-    if (rec) return rec.amount;
+    if (rec && !rec.voided) return rec.amount;
+    // No valid record (never marked, or voided/removed) counts as default Full Day.
     return attendanceAmount('full', rateForDate(state.rateHistory, w.id, date, w.dailyRate));
   }));
 }

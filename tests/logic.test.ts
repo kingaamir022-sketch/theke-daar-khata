@@ -138,6 +138,7 @@ describe('WhatsApp message privacy (only own data)', () => {
 });
 
 import { attendanceDayTotal, escHtml, queueProgress } from '../src/lib/logic';
+import { monthlyReport } from '../src/lib/phase23';
 describe('phase 1 audit fixes', () => {
   it('day total counts default Full Day for workers without a saved record', () => {
     const s = demoState();
@@ -153,5 +154,42 @@ describe('phase 1 audit fixes', () => {
   });
   it('escHtml neutralizes markup in printed slips', () => {
     expect(escHtml('<b>"x"</b>')).toBe('&lt;b&gt;&quot;x&quot;&lt;/b&gt;');
+  });
+});
+
+describe('voided attendance (wrong mark removed, never hard-deleted)', () => {
+  it('voided Full 1500 excluded from earned/labor/monthly labor; un-void restores', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    const rec = s.attendance.find(a => a.workerId === mistri.id)!;
+    const date = rec.date; const month = date.slice(0, 7);
+    expect(workerLedger(s, mistri.id).earned).toBe(7500); // 5 x 1500
+    expect(attendanceDayTotal(s, date, s.projects[0].id)).toBe(3000); // 1500 + 1000 + 500
+    expect(projectTotals(s, s.projects[0]).labor).toBe(14500); // 7500 + 5000 + 2000
+    const monthLaborBefore = monthlyReport(s, month).labor;
+    // Void one mistri Full day (1500) — record stays, totals drop
+    rec.voided = true;
+    expect(s.attendance.some(a => a.id === rec.id && a.voided)).toBe(true);
+    expect(workerLedger(s, mistri.id).earned).toBe(6000);
+    expect(workerLedger(s, mistri.id).fullDays).toBe(4);
+    expect(workerLedger(s, mistri.id).attendanceCount).toBe(4);
+    expect(projectTotals(s, s.projects[0]).labor).toBe(13000);
+    expect(monthlyReport(s, month).labor).toBe(monthLaborBefore - 1500);
+    // Day total: a voided record falls back to the default Full Day (spec default), so it stays 3000 here
+    expect(attendanceDayTotal(s, date, s.projects[0].id)).toBe(3000);
+    // Undo (un-void) restores everything
+    rec.voided = false;
+    expect(workerLedger(s, mistri.id).earned).toBe(7500);
+    expect(projectTotals(s, s.projects[0]).labor).toBe(14500);
+    expect(monthlyReport(s, month).labor).toBe(monthLaborBefore);
+  });
+  it('voided Half day also excluded from earned', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    expect(workerLedger(s, bilal.id).earned).toBe(2000); // 4 x 500, 1 absent
+    const rec = s.attendance.find(a => a.workerId === bilal.id && a.status === 'half')!;
+    rec.voided = true;
+    expect(workerLedger(s, bilal.id).earned).toBe(1500);
+    expect(workerLedger(s, bilal.id).halfDays).toBe(3);
   });
 });

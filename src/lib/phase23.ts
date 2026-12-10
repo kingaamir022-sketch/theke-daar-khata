@@ -125,7 +125,7 @@ export function monthlyReport(state: AppState, month: string) {
   const cashIn = sum(state.ownerPayments.filter(p => inMonth(p.date) && !p.voided).map(p => p.amount));
   const workerOut = sum(state.workerPayments.filter(p => inMonth(p.date) && !p.voided).map(p => p.amount));
   const material = sum(state.expenses.filter(e => inMonth(e.date) && !e.voided).map(e => e.amount));
-  const labor = sum(state.attendance.filter(a => inMonth(a.date)).map(a => a.amount));
+  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided).map(a => a.amount));
   const byCategory: Record<string, number> = {};
   state.expenses.filter(e => inMonth(e.date) && !e.voided).forEach(e => { byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amount; });
   return { month, cashIn, workerOut, material, labor, cashOut: workerOut + material, net: cashIn - workerOut - material, byCategory };
