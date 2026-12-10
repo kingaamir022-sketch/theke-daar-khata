@@ -67,6 +67,62 @@ export function workerLedger(state: AppState, workerId: string) {
   return { earned, paid, advance, balance, fullDays, halfDays, absentDays, attendanceCount: atts.length };
 }
 
+export type LedgerRowKind = 'attendance' | 'payment' | 'expense' | 'ownerPayment';
+export interface LedgerRow {
+  id: string; kind: LedgerRowKind; date: string;
+  /** Status key (attendance) or payment type / method / expense category. */
+  label: string; detail: string; rate: number | null;
+  /** Raw amount of this row (shown struck-through when voided). */
+  amount: number; earned: number; paid: number; balance: number; voided: boolean;
+}
+export interface LedgerTable {
+  rows: LedgerRow[]; earned: number; paid: number; balance: number;
+  fullDays: number; halfDays: number; absentDays: number; overtimeHours: number;
+}
+
+/**
+ * Excel-style ledger table for ONE person, oldest first, with a running balance.
+ * Voided rows stay in the table (greyed, VOID) but add Rs 0 to the running balance.
+ * Attendance: Full/Half/Absent/Overtime/fraction with rateUsed; payments subtract;
+ * supplier expenses add (material bought); owner payments add (received).
+ * Contract workers: running balance starts at the agreed total, payments subtract.
+ */
+export function buildLedgerRows(state: AppState, personId: string): LedgerTable {
+  const owner = state.owners.find(o => o.id === personId);
+  if (owner) {
+    const pays = state.ownerPayments.filter(p => p.ownerId === owner.id).sort((a, b) => a.date.localeCompare(b.date));
+    let balance = 0; const rows: LedgerRow[] = pays.map(p => {
+      const amt = p.voided ? 0 : p.amount; balance += amt;
+      return { id: p.id, kind: 'ownerPayment' as const, date: p.date, label: p.method, detail: p.note ?? '', rate: null, amount: p.amount, earned: amt, paid: 0, balance, voided: p.voided };
+    });
+    return { rows, earned: balance, paid: 0, balance, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0 };
+  }
+  const w = state.workers.find(x => x.id === personId);
+  if (!w) return { rows: [], earned: 0, paid: 0, balance: 0, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0 };
+  const led = workerLedger(state, w.id);
+  const overtimeHours = sum(state.attendance.filter(a => a.workerId === w.id && !a.voided && a.status === 'overtime').map(a => a.overtimeHours ?? 0));
+  type Ev = { date: string; order: number; row: Omit<LedgerRow, 'balance'> };
+  const events: Ev[] = [];
+  for (const a of state.attendance.filter(a => a.workerId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
+    const detail = a.status === 'overtime' ? `+${a.overtimeHours ?? 0}h`
+      : a.status === 'fraction' && a.fraction ? `×${a.fraction}` : (a.note ?? '');
+    events.push({ date: a.date, order: 0, row: { id: a.id, kind: 'attendance', date: a.date, label: a.status, detail, rate: a.rateUsed, amount: a.amount, earned: a.voided ? 0 : a.amount, paid: 0, voided: !!a.voided } });
+  }
+  for (const e of state.expenses.filter(e => e.supplierId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
+    events.push({ date: e.date, order: 1, row: { id: e.id, kind: 'expense', date: e.date, label: e.category, detail: e.note ?? '', rate: null, amount: e.amount, earned: e.voided ? 0 : e.amount, paid: 0, voided: e.voided } });
+  }
+  for (const p of state.workerPayments.filter(p => p.workerId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
+    events.push({ date: p.date, order: 2, row: { id: p.id, kind: 'payment', date: p.date, label: p.type, detail: p.note ?? '', rate: null, amount: p.amount, earned: 0, paid: p.voided ? 0 : p.amount, voided: p.voided } });
+  }
+  events.sort((x, y) => x.date.localeCompare(y.date) || x.order - y.order);
+  let balance = w.kind === 'contract' ? (w.contractTotal ?? 0) : 0;
+  const rows: LedgerRow[] = events.map(ev => {
+    balance += ev.row.earned - ev.row.paid;
+    return { ...ev.row, balance };
+  });
+  return { rows, earned: led.earned, paid: led.paid, balance: led.balance, fullDays: led.fullDays, halfDays: led.halfDays, absentDays: led.absentDays, overtimeHours };
+}
+
 export function projectTotals(state: AppState, project: Project) {
   const variations = sum(state.variations.filter(v => v.projectId === project.id && !v.voided).map(v => v.amount));
   const contractTotal = project.contractAmount + variations;

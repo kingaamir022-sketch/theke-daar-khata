@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { uid, today } from './lib/types';
-import { attendanceAmount, attendanceDayTotal, buildMessage, escHtml, fmtRs, hashPin, projectTotals, queueProgress, rateForDate, resolveAttendanceRate, sum, toCsv, waLink, waNumber, workerLedger } from './lib/logic';
+import { attendanceAmount, attendanceDayTotal, buildLedgerRows, buildMessage, escHtml, fmtRs, hashPin, projectTotals, queueProgress, rateForDate, resolveAttendanceRate, sum, toCsv, waLink, waNumber, workerLedger } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -938,6 +938,21 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
     update(s => { s.attendance.find(a => a.id === aId)!.voided = true; }, 'attendance-void', label);
     c.showToast('✓ ' + L.void, () => update(s => { s.attendance.find(a => a.id === aId)!.voided = false; }, 'attendance-void-undo', label));
   };
+  /** Remove a payment/expense row from the ledger table (void, never hard-delete) with 8s Undo. Owner only. */
+  const voidPaymentLedger = (collection: 'workerPayments' | 'ownerPayments' | 'expenses', pId: string, label: string) => {
+    if (!confirm(L.voidIt + '?')) return;
+    update(s => { (s[collection].find(x => x.id === pId) as { voided: boolean }).voided = true; }, 'void', label);
+    c.showToast('✓ ' + L.void, () => update(s => { (s[collection].find(x => x.id === pId) as { voided: boolean }).voided = false; }, 'void-undo', label));
+  };
+  /** Excel (CSV) download of exactly this person's ledger table. */
+  const ledgerCsv = () => {
+    const t = buildLedgerRows(state, personId);
+    const name = ((owner ?? w)?.name ?? 'ledger').replace(/[^\w\-]+/g, '-');
+    const rows: (string | number)[][] = [[L.date, L.colDetail, L.colRate, L.colEarned, L.colPaid, L.colBalance, L.void]];
+    for (const r of t.rows) rows.push([r.date, r.label + (r.detail ? ' ' + r.detail : ''), r.rate ?? '', r.voided ? 0 : r.earned, r.voided ? 0 : r.paid, r.balance, r.voided ? 'VOID' : '']);
+    rows.push([L.total, '', '', t.earned, t.paid, t.balance, '']);
+    download(`ledger-${name}-${today()}.csv`, '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
+  };
   const statement = () => {
     if (!msg) return;
     let rows = '';
@@ -964,7 +979,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
             <div><div className="muted small">{L.balance}</div><div className={'big-num num ' + (led.balance < 0 ? 'neg' : 'pos')}>{fmtRs(led.balance)}</div>
               {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}: {fmtRs(-led.balance)}</span>}</div>
           </div>
-          <p className="small">{L.full}: {led.fullDays} · {L.half}: {led.halfDays} · {L.absent}: {led.absentDays}
+          <p className="small">{L.full}: {led.fullDays} · {L.half}: {led.halfDays} · {L.absent}: {led.absentDays} · {L.otHours}: {buildLedgerRows(state, w.id).overtimeHours}
             {w.kind === 'daily' && w.type !== 'supplier' && <> · {L.dailyRate}: <b className="num">{fmtRs(w.dailyRate)}</b></>}
             {w.kind === 'contract' && <> · {w.contractDesc}</>}</p>
         </>; })()}
@@ -1036,27 +1051,36 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
         </div>
       )}
 
-      <div className="card"><h3>{L.ledger}</h3>
-        {w && <>
-          {state.attendance.filter(a => a.workerId === w.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 31).map(a => (
-            <div key={a.id} className={'row wrap ' + (a.voided ? 'voided' : '')}><span className="grow num">{a.date}</span><span className="chip">{a.status}</span>
-              <span className="muted num small">{fmtRs(a.rateUsed)}</span><b className="num">{fmtRs(a.amount)}</b>
-              {a.voided && <span className="chip chip-red">{L.void}</span>}
-              {!a.voided && c.role !== 'viewer' && <button className="btn btn-sm" onClick={() => voidAttendanceLedger(a.id, `${w.name} — ${a.date}`)}>✕ {L.removeAtt}</button>}</div>
-          ))}
-          {w.type === 'supplier' && state.expenses.filter(e => e.supplierId === w.id).map(e => (
-            <div key={e.id} className={'row wrap ' + (e.voided ? 'voided' : '')}><span className="grow num">{e.date} · {e.category} {e.note}</span>
-              <b className="num">{fmtRs(e.amount)}</b>{e.voided && <span className="chip chip-red">{L.void}</span>}</div>
-          ))}
-          {state.workerPayments.filter(p => p.workerId === w.id).map(p => (
-            <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}><span className="grow num">{p.date} · {p.type} {p.note}</span>
-              <b className="num">-{fmtRs(p.amount)}</b>{p.voided && <span className="chip chip-red">{L.void}</span>}</div>
-          ))}
-        </>}
-        {owner && state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => (
-          <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}><span className="grow num">{p.date} · {p.method} {p.note}</span>
-            <b className="num">{fmtRs(p.amount)}</b>{p.voided && <span className="chip chip-red">{L.void}</span>}</div>
-        ))}
+      <div className="card"><div className="row wrap"><h3 className="grow">{L.ledger}</h3>
+        <button className="btn btn-sm" onClick={ledgerCsv}><Icon name="download" />{L.ledgerCsv}</button></div>
+        {(() => { const t = buildLedgerRows(state, personId);
+          const removeFor = (r: (typeof t.rows)[number]) => {
+            if (r.voided) return <span className="chip chip-red">{L.void}</span>;
+            if (c.role === 'viewer') return <span className="muted small">—</span>;
+            if (r.kind === 'attendance') return <button className="btn btn-sm" onClick={() => voidAttendanceLedger(r.id, `${(owner ?? w)?.name} — ${r.date}`)}>✕ {L.colRemove}</button>;
+            const coll = r.kind === 'ownerPayment' ? 'ownerPayments' : r.kind === 'expense' ? 'expenses' : 'workerPayments';
+            return <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidPaymentLedger(coll, r.id, `${(owner ?? w)?.name} — ${r.date}`)}>✕ {L.colRemove}</button>;
+          };
+          return t.rows.length ? (
+            <div className="table-wrap"><table className="ledger-table"><thead><tr>
+              <th>{L.date}</th><th>{L.colDetail}</th><th>{L.colRate}</th><th>{L.colEarned}</th><th>{L.colPaid}</th><th>{L.colBalance}</th><th>{L.colRemove}</th>
+            </tr></thead><tbody>
+              {[...t.rows].reverse().map(r => (
+                <tr key={r.id} className={r.voided ? 'voided' : ''}>
+                  <td className="num">{r.date}</td>
+                  <td>{r.kind === 'attendance' ? <span className="chip">{L[r.label as 'full' | 'half' | 'absent' | 'overtime' | 'fraction']}</span> : <b>{r.label}</b>}
+                    {r.detail && <div className="small muted">{r.detail}</div>}</td>
+                  <td className="num">{r.rate != null ? fmtRs(r.rate) : '—'}</td>
+                  <td className="num">{r.earned ? fmtRs(r.earned) : r.voided && r.amount && r.kind !== 'payment' ? <s>{fmtRs(r.amount)}</s> : '—'}</td>
+                  <td className="num">{r.paid ? fmtRs(r.paid) : r.voided && r.amount && r.kind === 'payment' ? <s>{fmtRs(r.amount)}</s> : '—'}</td>
+                  <td className="num"><b>{fmtRs(r.balance)}</b></td>
+                  <td>{removeFor(r)}</td>
+                </tr>
+              ))}
+              <tr><td colSpan={3}><b>{L.total}</b></td><td className="num"><b>{fmtRs(t.earned)}</b></td><td className="num"><b>{fmtRs(t.paid)}</b></td><td className="num"><b>{fmtRs(t.balance)}</b></td><td /></tr>
+            </tbody></table></div>
+          ) : <p className="muted">{L.empty}</p>;
+        })()}
       </div>
     </div>
   );

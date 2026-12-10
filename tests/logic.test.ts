@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceAmount, buildMessage, fmtRs, pkGroup, rateForDate, resolveAttendanceRate, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { attendanceAmount, buildLedgerRows, buildMessage, fmtRs, pkGroup, rateForDate, resolveAttendanceRate, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
 import { demoState, emptyState } from '../src/lib/store';
 
 describe('attendance amounts (acceptance: mistri 1500)', () => {
@@ -212,5 +212,54 @@ describe('voided attendance (wrong mark removed, never hard-deleted)', () => {
     rec.voided = true;
     expect(workerLedger(s, bilal.id).earned).toBe(1500);
     expect(workerLedger(s, bilal.id).halfDays).toBe(3);
+  });
+});
+
+describe('ledger table (Excel-style, buildLedgerRows)', () => {
+  it('Bilal demo: half/absent rows with running balance; voided half drops out but stays visible', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    const t = buildLedgerRows(s, bilal.id);
+    expect(t.rows.length).toBe(5); // 5 attendance rows, no payments
+    expect(t.halfDays).toBe(4); expect(t.absentDays).toBe(1); expect(t.fullDays).toBe(0);
+    expect(t.rows.map(r => r.label)).toEqual(['half', 'half', 'absent', 'half', 'half']);
+    expect(t.rows.map(r => r.balance)).toEqual([500, 1000, 1000, 1500, 2000]); // absent adds 0
+    expect(t.earned).toBe(2000); expect(t.balance).toBe(2000);
+    // Void one half day: row stays with VOID, running balance drops by 500 from that row on
+    s.attendance.find(a => a.workerId === bilal.id && a.status === 'half')!.voided = true;
+    const t2 = buildLedgerRows(s, bilal.id);
+    expect(t2.rows.length).toBe(5);
+    expect(t2.rows[0].voided).toBe(true); expect(t2.rows[0].earned).toBe(0);
+    expect(t2.rows.map(r => r.balance)).toEqual([0, 500, 500, 1000, 1500]);
+    expect(t2.earned).toBe(1500); expect(t2.halfDays).toBe(3);
+  });
+  it('mistri demo: attendance + payment rows, overtime counted; voided payment restores balance', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    const t = buildLedgerRows(s, mistri.id);
+    expect(t.rows.length).toBe(6); // 5 full days + 1 weekly payment (payment dated d(-2), before last attendance d(-1))
+    const payRow = t.rows.find(r => r.kind === 'payment')!;
+    expect(payRow.paid).toBe(5000);
+    expect(t.rows[t.rows.length - 1].kind).toBe('attendance');
+    expect(t.balance).toBe(2500); expect(t.earned).toBe(7500); expect(t.paid).toBe(5000);
+    // Void the payment: row stays, balance goes back to 7500
+    s.workerPayments.find(p => p.workerId === mistri.id)!.voided = true;
+    const t2 = buildLedgerRows(s, mistri.id);
+    expect(t2.rows.length).toBe(6); expect(t2.rows.find(r => r.kind === 'payment')!.voided).toBe(true);
+    expect(t2.paid).toBe(0); expect(t2.balance).toBe(7500);
+    // Overtime row: hours counted, amount = rate + hours*(rate/8)
+    const s2 = emptyState();
+    s2.projects = [{ id: 'p', name: 'Site', ownerId: 'o', contractAmount: 0, startDate: '2026-01-01', status: 'active', notes: '' }];
+    s2.workers = [{ id: 'w1', name: 'Mistri', phone: '', type: 'mistri', projectId: 'p', kind: 'daily', dailyRate: 1600, lang: 'roman' }];
+    s2.attendance = [{ id: 'a1', workerId: 'w1', projectId: 'p', date: '2026-01-05', status: 'overtime', overtimeHours: 2, rateUsed: 1600, amount: 2000, voided: false }];
+    const t3 = buildLedgerRows(s2, 'w1');
+    expect(t3.overtimeHours).toBe(2); expect(t3.rows[0].label).toBe('overtime');
+    expect(t3.rows[0].detail).toBe('+2h'); expect(t3.earned).toBe(2000); expect(t3.balance).toBe(2000);
+  });
+  it('owner ledger: payments add up as received with running balance', () => {
+    const s = demoState();
+    const t = buildLedgerRows(s, s.owners[0].id);
+    expect(t.rows.length).toBe(1); expect(t.rows[0].kind).toBe('ownerPayment');
+    expect(t.rows[0].earned).toBe(300000); expect(t.balance).toBe(300000);
   });
 });

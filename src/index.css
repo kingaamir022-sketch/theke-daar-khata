@@ -99,6 +99,11 @@ label.f{display:block;font-size:15px;color:var(--muted);margin:.7rem 0 .3rem;fon
 .list-row{display:flex;align-items:center;gap:.7rem;padding:.65rem 0;border-bottom:1px solid var(--border)}
 .list-row:last-child{border-bottom:none}
 table{width:100%;border-collapse:collapse;font-size:16px}
+/* Excel-style ledger table: horizontal scroll on phones, sticky header, min width so columns stay readable */
+.table-wrap{overflow-x:auto;margin:0 -.25rem;padding:0 .25rem}
+.ledger-table{min-width:640px}
+.ledger-table thead th{position:sticky;top:0;background:var(--card);z-index:1}
+.ledger-table tr.voided td{opacity:.55}
 th{font-size:14.5px;color:var(--muted);font-weight:700}
 th,td{padding:.55rem .4rem;border-bottom:1px solid var(--border);text-align:start;vertical-align:middle}
 tr:last-child td{border-bottom:none}
