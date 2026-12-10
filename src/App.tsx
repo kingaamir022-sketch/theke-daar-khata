@@ -1,0 +1,1452 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { AppState, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, WorkerType } from './lib/types';
+import { EXPENSE_CATEGORIES } from './lib/types';
+import { uid, today } from './lib/types';
+import { attendanceAmount, attendanceDayTotal, buildMessage, escHtml, fmtRs, hashPin, projectTotals, queueProgress, rateForDate, resolveAttendanceRate, sum, toCsv, waLink, waNumber, workerLedger } from './lib/logic';
+import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
+import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
+import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
+import { t } from './lib/i18n';
+import { Icon, Logo, Avatar } from './icons';
+
+type Tab = 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
+const CAT_UR: Record<string, string> = { Cement: 'سیمنٹ', Steel: 'سریا', Sand: 'ریت', Bricks: 'اینٹیں', Transport: 'ٹرانسپورٹ', 'Tea/Food': 'چائے/کھانا', Other: 'دیگر' };
+const catLabel = (cat: string, lang: string) => lang === 'ur' ? `${CAT_UR[cat] ?? cat} (${cat})` : cat;
+const num = (v: string) => Math.max(0, Math.round(Number(v) || 0));
+function download(name: string, content: string, type = 'text/plain') {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([content], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+function printHtml(title: string, body: string) {
+  const w = window.open('', '_blank'); if (!w) { window.print(); return; }
+  w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>${title}</title>
+  <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu&family=Noto+Naskh+Arabic:wght@400;700&display=swap" rel="stylesheet">
+  <style>body{font-family:'Noto Naskh Arabic',sans-serif;font-size:20px;padding:24px;color:#0F172A}
+  h1{font-family:'Noto Nastaliq Urdu',serif;color:#0F766E}table{width:100%;border-collapse:collapse}
+  td,th{border-bottom:1px solid #ccc;padding:8px;text-align:right}.big{font-size:30px;font-weight:800}</style></head>
+  <body>${body}<script>window.onload=()=>setTimeout(()=>window.print(),400)<\/script></body></html>`);
+  w.document.close();
+}
+
+export default function App() {
+  const [state, setState] = useState<AppState | null>(null);
+  const [tab, setTabRaw] = useState<Tab>(() => {
+    const h = location.hash.replace('#', '') as Tab;
+    return ['home','attendance','money','people','report','settings','send','quotation'].includes(h) ? h : 'home';
+  });
+  const setTab = (v: Tab) => { setTabRaw(v); history.replaceState(null, '', '#' + v); };
+  const [siteId, setSiteId] = useState<string>('');
+  const [unlocked, setUnlocked] = useState(false);
+  const [toast, setToast] = useState('');
+  const [undoFn, setUndoFn] = useState<(() => void) | null>(null);
+  const [tick, setTick] = useState(false);
+  const [role, setRole] = useState<Role>('owner');
+  const [roleChosen, setRoleChosen] = useState(false);
+  const [online, setOnline] = useState(navigator.onLine);
+  const [ledgerPerson, setLedgerPerson] = useState<string>('');
+  const saveTimer = useRef<number>(0);
+
+  useEffect(() => { loadState().then(s => { const st = s ?? demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); if (!s) saveState(st); }).catch(() => { const st = demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); }); }, []);
+  useEffect(() => {
+    const on = () => setOnline(true), off = () => setOnline(false);
+    window.addEventListener('online', on); window.addEventListener('offline', off);
+    return () => { window.removeEventListener('online', on); window.removeEventListener('offline', off); };
+  }, []);
+  useEffect(() => {
+    if (!state) return;
+    document.documentElement.dir = state.settings.lang === 'ur' ? 'rtl' : 'ltr';
+    document.documentElement.lang = state.settings.lang;
+    document.documentElement.dataset.theme = state.settings.dark ? 'dark' : 'light';
+    document.documentElement.classList.toggle('large-text', !!state.settings.largeText);
+    document.documentElement.dataset.contrast = state.settings.highContrast ? 'high' : 'normal';
+  }, [state?.settings.lang, state?.settings.dark, state?.settings.largeText, state?.settings.highContrast]);
+
+  const showToast = (m: string, undo?: () => void) => {
+    setToast(m); setUndoFn(undo ? () => undo : null);
+    setTimeout(() => { setToast(''); setUndoFn(null); }, undo ? 8000 : 3200);
+  };
+  const success = (m?: string) => {
+    setTick(true); setTimeout(() => setTick(false), 1100);
+    try { navigator.vibrate?.(60); } catch { /* haptic optional */ }
+    if (m) showToast(m);
+  };
+  /** Mutate a clone, append audit entry, persist to IndexedDB. Balances are never stored. */
+  const update = (fn: (s: AppState) => void, action?: string, detail?: string, oldValue?: string, newValue?: string) => {
+    if (!can(role, kindForAction(action))) { showToast( t(state?.settings.lang ?? 'ur').noPermission); return; }
+    setState(prev => {
+      if (!prev) return prev;
+      const s = structuredClone(prev); fn(s); if (!['ui-pref','role-switch','sync'].includes(action ?? '')) s.pendingChanges++; s.updatedAt = new Date().toISOString();
+      if (action) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action, detail: detail ?? '', oldValue, newValue });
+      window.clearTimeout(saveTimer.current);
+      saveTimer.current = window.setTimeout(() => saveState(s), 150);
+      return s;
+    });
+  };
+
+  if (!state) return <div style={{ maxWidth: 720, margin: '40px auto', padding: 20 }}>
+    <div className="skeleton" /><div className="skeleton" /><div className="skeleton" /></div>;
+  const L = t(state.settings.lang);
+  const site = state.projects.find(p => p.id === siteId) ?? state.projects[0];
+
+  const anyPin = !!(state.settings.rolePins.owner || state.settings.rolePins.munshi || state.settings.rolePins.viewer || state.settings.pinHash);
+  if (anyPin && !unlocked) {
+    return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash}
+      onUnlock={r => { setRole(r); setRoleChosen(true); setUnlocked(true); }} />;
+  }
+  void roleChosen;
+
+  const tabs: { id: Tab; label: string; ico: string }[] = [
+    { id: 'home', label: L.today, ico: 'home' }, { id: 'attendance', label: L.attendance, ico: 'check' },
+    { id: 'money', label: L.money, ico: 'wallet' }, { id: 'people', label: L.people, ico: 'people' },
+    { id: 'report', label: L.report, ico: 'chart' },
+  ];
+  const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
+  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole };
+
+  return (
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="side-brand"><Logo size={46} />
+          <div><h2>{L.app}</h2><div className="small muted">{state.profile.businessName}</div></div>
+        </div>
+        {[...tabs, { id: 'send' as Tab, label: L.sendAll, ico: 'chat' }, { id: 'quotation' as Tab, label: L.quotation, ico: 'file' }, { id: 'settings' as Tab, label: L.settings, ico: 'settings' }].map(x => (
+          <button key={x.id} className={'side-btn' + (tab === x.id ? ' active' : '')} onClick={() => setTab(x.id)}>
+            <Icon name={x.ico} size={23} />{x.label}</button>
+        ))}
+        <div className="side-foot">
+          <span className="brand-sub"><span className={'status-dot' + (online ? '' : ' off')} />
+            {online ? L.online : L.offline}<span className="brand-role"> · {roleLabel}</span></span>
+        </div>
+      </aside>
+      <main className="main">
+        <header className="appbar">
+          <div className="brand"><Logo size={42} />
+            <h1>{L.app}</h1>
+            <span className={'status-dot' + (online ? '' : ' off')} title={(online ? L.online : L.offline) + ' · ' + roleLabel} aria-label={(online ? L.online : L.offline) + ' · ' + roleLabel} />
+          </div>
+          <button className="icon-btn lang-btn" aria-label="language" onClick={() => update(s => { s.settings.lang = s.settings.lang === 'ur' ? 'en' : 'ur'; }, 'ui-pref')}>{state.settings.lang === 'ur' ? 'English' : 'اردو'}</button>
+          <button className="icon-btn" aria-label="dark" onClick={() => update(s => { s.settings.dark = !s.settings.dark; }, 'ui-pref')}>
+            <Icon name={state.settings.dark ? 'sun' : 'moon'} size={22} /></button>
+          <button className="icon-btn" aria-label="settings" onClick={() => setTab('settings')}><Icon name="settings" size={22} /></button>
+        </header>
+        {state.demo && (
+          <div className="demo-strip">
+            <span className="chip chip-amber">{L.demo}</span>
+            <span className="grow">1 {L.owner} · 1 {L.site} · 1 {L.mistri} Rs 1,500 · 2 {L.mazdoor} Rs 1,000</span>
+            <button className="demo-clear" disabled={role !== 'owner'} onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; setState(e); saveState(e); setSiteId(''); } }}>{L.clearDemo}</button>
+          </div>
+        )}
+        <div className="page" key={tab}>
+        {tab === 'home' && <Home {...ctx} />}
+        {tab === 'attendance' && <AttendanceView {...ctx} />}
+        {tab === 'money' && <Money {...ctx} />}
+        {tab === 'people' && <People {...ctx} />}
+        {tab === 'report' && <Report {...ctx} />}
+        {tab === 'send' && <SendQueue {...ctx} />}
+        {tab === 'settings' && <Settings {...ctx} />}
+        {tab === 'quotation' && <QuotationView {...ctx} />}
+        </div>
+      </main>
+      <button className="fab fab-desktop" aria-label="quick add" onClick={() => setTab('money')}><Icon name="plus" size={30} /></button>
+      <nav className="bottomnav">
+        {tabs.slice(0, 2).map(x => (
+          <button key={x.id} className={tab === x.id ? 'active' : ''} onClick={() => setTab(x.id)}>
+            <Icon name={x.ico} size={24} /><span>{x.label}</span>
+          </button>
+        ))}
+        <button className="nav-add" aria-label="quick add" onClick={() => setTab('money')}><Icon name="plus" size={28} /></button>
+        {tabs.slice(2).map(x => (
+          <button key={x.id} className={tab === x.id ? 'active' : ''} onClick={() => setTab(x.id)}>
+            <Icon name={x.ico} size={24} /><span>{x.label}</span>
+          </button>
+        ))}
+      </nav>
+      {tick && <div className="success-tick"><div><svg width="58" height="58" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m4.5 12.5 5 5 10-11" /></svg></div></div>}
+      {toast && <div className="toast">{toast}{undoFn && <button className="undo-btn" onClick={() => { undoFn(); setToast(''); setUndoFn(null); }}>{L.undo}</button>}</div>}
+    </div>
+  );
+}
+
+type Ctx = {
+  state: AppState; update: (fn: (s: AppState) => void, a?: string, d?: string, o?: string, n?: string) => void;
+  L: ReturnType<typeof t>; site: AppState['projects'][0] | undefined; siteId: string;
+  setSiteId: (v: string) => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
+  setLedgerPerson: (v: string) => void; ledgerPerson: string; online: boolean; setUnlocked: (v: boolean) => void;
+  success: (m?: string) => void; role: Role; setRole: (r: Role) => void;
+};
+
+function PinScreen({ title, appName, onPin, wrong }: { title: string; appName: string; onPin: (p: string) => Promise<boolean>; wrong: string }) {
+  const [pin, setPin] = useState(''); const [err, setErr] = useState('');
+  const press = async (k: string) => {
+    if (k === '⌫') { setPin(pin.slice(0, -1)); return; }
+    const next = (pin + k).slice(0, 4); setPin(next);
+    if (next.length === 4) { if (!(await onPin(next))) { setErr(wrong); setPin(''); } }
+  };
+  return (
+    <div className="card pin-wrap">
+      <Logo size={76} /><h1 style={{ color: 'var(--primary)' }}>{appName}</h1>
+      <p>{title}</p><div className="pin-dots">{'●'.repeat(pin.length)}{'○'.repeat(4 - pin.length)}</div>
+      {err && <p className="neg" style={{ fontWeight: 700 }}>{err}</p>}
+      <div className="keypad">
+        {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, i) => (
+          <button key={i} disabled={!k} onClick={() => press(k)}>{k}</button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function RolePinScreen({ L, appName, pins, legacyPin, onUnlock }: {
+  L: ReturnType<typeof t>; appName: string; pins: Record<Role, string>; legacyPin: string;
+  onUnlock: (r: Role) => void;
+}) {
+  const [role, setRoleLocal] = useState<Role>('owner');
+  const labels: Record<Role, string> = { owner: L.ownerRole, munshi: L.munshi, viewer: L.viewer };
+  const pinFor = (r: Role) => pins[r] || (r === 'owner' ? legacyPin : '');
+  return (
+    <div>
+      <div className="row wrap" style={{ justifyContent: 'center', marginTop: 24 }}>
+        {(['owner', 'munshi', 'viewer'] as Role[]).map(r => (
+          <button key={r} className={'btn btn-sm' + (role === r ? ' btn-primary' : '')} onClick={() => setRoleLocal(r)}>{labels[r]}</button>
+        ))}
+      </div>
+      {pinFor(role)
+        ? <PinScreen key={role} title={labels[role] + ' — ' + L.pinEnter} appName={appName} wrong={L.wrongPin}
+            onPin={async pin => { if (await hashPin(pin) === pinFor(role)) { onUnlock(role); return true; } return false; }} />
+        : <div className="card pin-wrap">
+            <Logo size={76} /><h1 style={{ color: 'var(--primary)' }}>{appName}</h1>
+            <p>{labels[role]}</p>
+            <button className="btn btn-primary" onClick={() => onUnlock(role)}>✓ {L.today}</button>
+          </div>}
+    </div>
+  );
+}
+
+function EmptyState({ text }: { text: string }) {
+  return <div className="card empty-state">
+    <svg width="92" height="72" viewBox="0 0 92 72" fill="none" aria-hidden="true">
+      <rect x="14" y="8" width="64" height="56" rx="10" fill="var(--primary-soft)" />
+      <path d="M46 14v44" stroke="var(--primary)" strokeWidth="2.5" />
+      <path d="M24 24h14M24 34h14M24 44h9M54 24h14M54 34h14M54 44h9" stroke="var(--primary)" strokeWidth="3" strokeLinecap="round" opacity=".55" />
+      <circle cx="70" cy="56" r="11" fill="var(--accent)" />
+      <path d="M66 56h8M70 52v8" stroke="#7C4A03" strokeWidth="2.6" strokeLinecap="round" />
+    </svg>
+    <p>{text}</p></div>;
+}
+
+function SiteChips({ state, siteId, setSiteId }: Ctx) {
+  if (!state.projects.length) return null;
+  return (
+    <div className="site-chips">
+      {state.projects.map(p => (
+        <button key={p.id} className={'site-chip' + (p.id === siteId ? ' active' : '')} onClick={() => setSiteId(p.id)}>
+          {p.name}{p.status === 'completed' ? ' ✓' : ''}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+let reminderNotified = false;
+function Home(c: Ctx) {
+  const { state, L } = c; const td = today();
+  useEffect(() => {
+    if (reminderNotified) return;
+    const r = dueReminders(state, td);
+    if (r.installments.length && 'Notification' in window && Notification.permission === 'granted') {
+      reminderNotified = true;
+      try { new Notification(L.app, { body: r.installments.map(i => `${i.label}: ${fmtRs(i.amount)} (${i.dueDate})`).join('\n') }); } catch { /* optional */ }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const attToday = state.attendance.filter(a => a.date === td && a.status !== 'absent').length;
+  const cashIn = sum(state.ownerPayments.filter(p => p.date === td && !p.voided).map(p => p.amount));
+  const cashOut = sum(state.workerPayments.filter(p => p.date === td && !p.voided).map(p => p.amount))
+    + sum(state.expenses.filter(e => e.date === td && !e.voided).map(e => e.amount));
+  const toReceive = sum(state.projects.map(p => Math.max(0, projectTotals(state, p).remaining)));
+  const toPay = sum(state.workers.map(w => Math.max(0, workerLedger(state, w.id).balance)));
+  const overdue = state.installments.filter(i => !i.paid && i.dueDate < td);
+  const multi = multiSiteTotals(state);
+  const reminders = dueReminders(state, td);
+  const upcoming = state.installments.filter(i => !i.paid && i.dueDate >= td).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
+  return (
+    <div>
+      <div className="greeting-block">
+        <h2 className="greeting">{L.greeting}</h2>
+        {state.profile.businessName && <div className="greeting-name">{state.profile.businessName}</div>}
+      </div>
+      <p className="date-line num">{new Date().toLocaleDateString(state.settings.lang === 'ur' ? 'ur-PK' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
+      <SiteChips {...c} />
+      <section className="hero">
+        <div className="hero-label"><Icon name="hand" size={19} />{L.toReceive}</div>
+        <div className="hero-amount">{fmtRs(toReceive)}</div>
+        <div className="hero-sub"><span>{L.toPay}</span><b className="num">{fmtRs(toPay)}</b></div>
+        <div className="hero-grid">
+          <div className="hero-stat"><div className="hs-label"><Icon name="check" size={16} />{L.todayAtt}</div>
+            <div className="hs-value">{attToday}</div></div>
+          <div className="hero-stat"><div className="hs-label"><Icon name="arrowDown" size={16} />{L.cashIn}</div>
+            <div className="hs-value">{fmtRs(cashIn)}</div></div>
+          <div className="hero-stat"><div className="hs-label"><Icon name="arrowUp" size={16} />{L.cashOut}</div>
+            <div className="hs-value amber">{fmtRs(cashOut)}</div></div>
+        </div>
+      </section>
+      <div className="quick-grid">
+        <button className="quick-tile" onClick={() => c.setTab('attendance')}>
+          <span className="well well-teal"><Icon name="check" size={26} /></span><span className="quick-label">{L.quickAtt}</span></button>
+        <button className="quick-tile" onClick={() => c.setTab('money')}>
+          <span className="well well-green"><Icon name="arrowDown" size={26} /></span><span className="quick-label">{L.gotMoney}</span></button>
+        <button className="quick-tile" onClick={() => c.setTab('money')}>
+          <span className="well well-amber"><Icon name="arrowUp" size={26} /></span><span className="quick-label">{L.gaveMoney}</span></button>
+        <button className="quick-tile" onClick={() => c.setTab('send')}>
+          <span className="well well-blue"><Icon name="chat" size={26} /></span><span className="quick-label">{L.sendAll}</span></button>
+      </div>
+      <div className="card mb"><h3>{L.allSitesTotal} ({state.projects.length} {L.site})</h3>
+        <div className="stat-grid">
+          <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(multi.contractTotal)}</b></div>
+          <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(multi.received)}</b></div>
+          <div><div className="muted small">{L.remaining}</div><b className="num neg">{fmtRs(multi.remaining)}</b></div>
+          <div><div className="muted small">{L.labor}</div><b className="num">{fmtRs(multi.labor)}</b></div>
+          <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(multi.material)}</b></div>
+          <div><div className="muted small">{L.profit}</div><b className={'num ' + (multi.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(multi.profit)}</b></div>
+        </div>
+        {multi.rows.map(r => { const base = Math.max(1, r.labor + r.material + Math.max(0, r.profit)); return (
+          <div key={r.project.id} className="mt"><div className="row wrap"><b className="grow">{r.project.name}</b>
+            <span className={'chip ' + (r.profit >= 0 ? 'chip-green' : 'chip-red')}>{L.profit}: {fmtRs(r.profit)}</span></div>
+            <div className="donut-bar mt">
+              <div style={{ width: (r.labor / base * 100) + '%', background: 'var(--info)' }} />
+              <div style={{ width: (r.material / base * 100) + '%', background: 'var(--accent)' }} />
+              <div style={{ width: (Math.max(0, r.profit) / base * 100) + '%', background: 'var(--success)' }} />
+            </div>
+            <div className="small muted num">{L.labor}: {fmtRs(r.labor)} · {L.material}: {fmtRs(r.material)} · {L.remaining}: {fmtRs(r.remaining)}</div>
+          </div>); })}
+      </div>
+      {reminders.installments.length > 0 && (
+        <div className="card mb" style={{ borderColor: 'var(--danger)' }}><h3><Icon name="bell" />{L.reminders}</h3>
+          {reminders.installments.map(i => <p key={i.id}>
+            <span className={'chip ' + (installmentStatus(i, td) === 'overdue' ? 'chip-red' : 'chip-amber')}>
+              {installmentStatus(i, td) === 'overdue' ? L.overdue : L.dueSoon}</span>{' '}
+            {i.label} — <b className="num">{fmtRs(i.amount)}</b> · <span className="num">{i.dueDate}</span></p>)}
+          <div className="row wrap">
+            <button className="btn btn-accent" onClick={() => c.setTab('send')}><Icon name="chat" />{L.sendAll}</button>
+            {'Notification' in window && Notification.permission !== 'granted' && (
+              <button className="btn" onClick={async () => {
+                const perm = await Notification.requestPermission();
+                if (perm === 'granted') new Notification(L.app, { body: `${reminders.installments.length} ${L.reminders}` });
+                c.showToast(perm === 'granted' ? '✓' : '✗');
+              }}><Icon name="bell" />{L.notifications}</button>)}
+          </div>
+        </div>
+      )}
+      {(overdue.length > 0 || upcoming.length > 0) && (
+        <div className="card mb"><h3>{L.installment}</h3>
+          {overdue.map(i => <p key={i.id}><span className="chip chip-red">{L.overdue}</span> {i.label} — <b className="num">{fmtRs(i.amount)}</b> · <span className="num">{i.dueDate}</span></p>)}
+          {upcoming.slice(0, 3).map(i => <p key={i.id}><span className="chip chip-blue">{L.upcoming}</span> {i.label} — <b className="num">{fmtRs(i.amount)}</b> · <span className="num">{i.dueDate}</span></p>)}
+        </div>
+      )}
+      <div className="card"><h3><Icon name="clock" />{L.recent}</h3>
+        {state.audit.slice(0, 8).map(a => (
+          <div key={a.id} className="activity-row">
+            <span className="activity-ico"><Icon name={a.action.includes('payment') ? 'wallet' : a.action.includes('attendance') ? 'check' : a.action.includes('message') ? 'chat' : 'file'} size={20} /></span>
+            <span className="grow">{a.detail || a.action}</span>
+            <span className="muted small num">{a.at.slice(0, 10)}</span>
+          </div>))}
+        {!state.audit.length && <p className="muted">{L.empty}</p>}
+      </div>
+    </div>
+  );
+}
+
+function isLocked(state: AppState, workerId: string, date: string) {
+  return state.settlements.some(s => s.workerId === workerId && !s.unlocked && date >= s.from && date <= s.to);
+}
+
+function AttendanceView(c: Ctx) {
+  const { state, L, update, site } = c;
+  const [date, setDate] = useState(today());
+  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!site || w.projectId === site.id));
+  const dayTotal = attendanceDayTotal(state, date, site?.id);
+  const shift = (days: number) => { const d = new Date(date); d.setDate(d.getDate() + days); setDate(d.toISOString().slice(0, 10)); };
+
+  const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string } = {}) => {
+    const w = state.workers.find(x => x.id === workerId)!;
+    if (isLocked(state, workerId, date)) { c.showToast( L.lockedPeriod); return; }
+    update(s => {
+      const existing = s.attendance.find(a => a.workerId === workerId && a.date === date);
+      const rate = resolveAttendanceRate(existing, s.rateHistory, w, date);
+      const otRate = w.overtimeHourRate ?? Math.round(rate / 8);
+      const amount = attendanceAmount(status, rate, { fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours ?? 1, overtimeHourRate: otRate });
+      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note };
+      if (existing) Object.assign(existing, rec); else s.attendance.push(rec);
+    }, 'attendance', `${w.name} — ${date} — ${status}`);
+  };
+  const markAllFull = () => workers.forEach(w => setStatus(w.id, 'full'));
+  const copyYesterday = () => {
+    const y = new Date(date); y.setDate(y.getDate() - 1); const yd = y.toISOString().slice(0, 10);
+    let n = 0;
+    workers.forEach(w => { const prev = state.attendance.find(a => a.workerId === w.id && a.date === yd); if (prev) { setStatus(w.id, prev.status, { fraction: prev.fraction, overtimeHours: prev.overtimeHours }); n++; } });
+    c.showToast(n ? `✓ ${n}` : L.empty);
+  };
+  const btns: { st: AttStatus; label: string }[] = [
+    { st: 'full', label: L.full }, { st: 'half', label: '½ ' + L.half },
+    { st: 'absent', label: L.absent }, { st: 'overtime', label: L.overtime },
+  ];
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="check" size={26} />{L.attendance}</h2><SiteChips {...c} />
+      <div className="date-bar">
+        <button className="icon-btn" aria-label="previous day" onClick={() => shift(-1)}>‹</button>
+        <input className="input num" type="date" style={{ maxWidth: 210 }} value={date} onChange={e => setDate(e.target.value)} />
+        <button className="icon-btn" aria-label="next day" onClick={() => shift(1)}>›</button>
+        <button className="btn btn-sm" onClick={() => setDate(today())}>{L.today}</button>
+      </div>
+      <div className="row wrap mb">
+        <button className="btn btn-primary" onClick={markAllFull}><Icon name="check" />{L.markAllFull}</button>
+        <button className="btn" onClick={copyYesterday}><Icon name="copy" />{L.copyYesterday}</button>
+      </div>
+      <p className="small muted">{L.attendance}: {L.full} = {L.dailyRate} · {L.half} = {L.dailyRate} ÷ 2</p>
+      {workers.map(w => {
+        const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
+        const status: AttStatus = rec?.status ?? 'full'; // default Full Day
+        const rate = rec?.rateUsed ?? rateForDate(state.rateHistory, w.id, date, w.dailyRate);
+        const amount = rec?.amount ?? attendanceAmount('full', rate);
+        const led = workerLedger(state, w.id);
+        const locked = isLocked(state, w.id, date);
+        return (
+          <div key={w.id} className="card att-card">
+            <div className="att-head">
+              <Avatar name={w.name} />
+              <div className="grow att-who"><b className="person-name" title={w.name}>{w.name}</b>
+                <span className="chip">{L[w.type]}</span>{locked && <span className="chip chip-red"><Icon name="lock" size={15} />{L.lockedPeriod}</span>}
+              </div>
+              <div className="att-amount">{fmtRs(amount)}</div>
+            </div>
+            <div className="att-meta num"><span>{L.dailyRate} <b>{fmtRs(rate)}</b></span><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span></div>
+            <div className="att-btns mt">
+              {btns.map(b => (
+                <button key={b.st} disabled={c.role === 'viewer'} className={'att-btn' + (status === b.st ? ' sel-' + b.st : '')} onClick={() => setStatus(w.id, b.st)}>{b.label}</button>
+              ))}
+            </div>
+            <div className="row wrap mt">
+              <select className="input" disabled={c.role === 'viewer'} style={{ maxWidth: 170 }} value={status === 'fraction' ? String(rec?.fraction ?? '') : ''}
+                onChange={e => e.target.value && setStatus(w.id, 'fraction', { fraction: Number(e.target.value) })}>
+                <option value="">{L.fraction}…</option><option value="0.3333">1/3</option><option value="0.25">1/4</option>
+              </select>
+              {status === 'overtime' && (
+                <label className="small">{L.overtime} (hours)
+                  <input className="input num" type="number" min="0" step="0.5" style={{ maxWidth: 110 }} value={rec?.overtimeHours ?? 1}
+                    onChange={e => setStatus(w.id, 'overtime', { overtimeHours: Number(e.target.value) || 0 })} />
+                  <span className="muted num"> {fmtRs(rec?.overtimeHourRate ?? w.overtimeHourRate ?? Math.round(rate / 8))}/hr</span>
+                  <input className="input num" type="number" min="0" aria-label="overtime hour rate" style={{ maxWidth: 110 }}
+                    defaultValue={w.overtimeHourRate ?? Math.round(rate / 8)} disabled={c.role !== 'owner'}
+                    onBlur={e => { const v = num(e.target.value); if (v) update(s2 => { s2.workers.find(x => x.id === w.id)!.overtimeHourRate = v; }, 'rate-change', `${w.name} overtime/hr`, fmtRs(w.overtimeHourRate ?? Math.round(rate / 8)), fmtRs(v)); }} />
+                </label>
+              )}
+              <input className="input grow" placeholder={L.note} defaultValue={rec?.note ?? ''} disabled={c.role === 'viewer'}
+                onBlur={e => { if (e.target.value !== (rec?.note ?? '')) setStatus(w.id, status, { note: e.target.value }); }} />
+              {!rec && <button className="btn btn-sm btn-primary" onClick={() => setStatus(w.id, 'full')}>✓ {L.save}</button>}
+            </div>
+          </div>
+        );
+      })}
+      {!workers.length && <div className="card muted">{L.empty} — {L.addWorker} ({L.people})</div>}
+      <div className="day-total">
+        <Icon name="wallet" size={24} />
+        <b className="grow">{L.dayTotal}</b>
+        <span className="big-num">{fmtRs(dayTotal)}</span>
+      </div>
+    </div>
+  );
+}
+
+function Money(c: Ctx) {
+  const { state, L, update, site } = c;
+  const [ownerAmt, setOwnerAmt] = useState(''); const [ownerMethod, setOwnerMethod] = useState('Cash');
+  const [ownerDate, setOwnerDate] = useState(today()); const [ownerNote, setOwnerNote] = useState('');
+  const [wpWorker, setWpWorker] = useState(''); const [wpAmt, setWpAmt] = useState('');
+  const [wpType, setWpType] = useState<'advance' | 'weekly' | 'final' | 'payment'>('weekly');
+  const [wpDate, setWpDate] = useState(today()); const [wpNote, setWpNote] = useState('');
+  const [expCat, setExpCat] = useState('Cement'); const [expAmt, setExpAmt] = useState('');
+  const [expSupplier, setExpSupplier] = useState(''); const [expDate, setExpDate] = useState(today()); const [expNote, setExpNote] = useState('');
+  const [varDesc, setVarDesc] = useState(''); const [varAmt, setVarAmt] = useState('');
+  const [instLabel, setInstLabel] = useState(''); const [instAmt, setInstAmt] = useState(''); const [instDate, setInstDate] = useState(today());
+  const photoRef = useRef<string>(''); const expPhotoRef = useRef<string>('');
+  if (!site) return <div className="card muted">{L.empty} — {L.addSite} ({L.people})</div>;
+  const tot = projectTotals(state, site);
+  const owner = state.owners.find(o => o.id === site.ownerId);
+  const pct = tot.contractTotal ? Math.min(100, Math.round(tot.received / tot.contractTotal * 100)) : 0;
+  const readPhoto = (f: File | undefined, target: { current: string } = photoRef) => { if (!f) return; const r = new FileReader(); r.onload = () => { target.current = String(r.result); c.showToast('✓'); }; r.readAsDataURL(f); };
+  const slip = (name: string, amount: number, date: string, balance: number) => printHtml('Raseed',
+    `<h1>${escHtml(state.profile.businessName || L.app)}</h1><p>${escHtml(state.profile.phone)} ${escHtml(state.profile.address)}</p>
+     <table><tr><td>${L.name}</td><td><b>${escHtml(name)}</b></td></tr><tr><td>${L.date}</td><td>${date}</td></tr>
+     <tr><td>${L.amount}</td><td class="big">${fmtRs(amount)}</td></tr>
+     <tr><td>${L.balance}</td><td class="big">${fmtRs(balance)}</td></tr></table><p>${L.site}: ${escHtml(site.name)}</p>`);
+  const voidWithUndo = (collection: 'ownerPayments' | 'workerPayments' | 'expenses' | 'variations', id: string, label: string) => {
+    update(s => { (s[collection].find(x => x.id === id) as { voided: boolean }).voided = true; }, 'void', label);
+    c.showToast('✓ ' + L.void, () => update(s => { (s[collection].find(x => x.id === id) as { voided: boolean }).voided = false; }, 'void-undo', label));
+  };
+  const wp = state.workers.find(w => w.id === wpWorker);
+  const wpLed = wp ? workerLedger(state, wp.id) : null;
+
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="wallet" size={26} />{L.money}</h2><p className="page-sub">{site.name}</p><SiteChips {...c} />
+      <VoiceEntry {...c} />
+      <div className="card mb">
+        <div className="row wrap"><b className="grow">{owner?.name}</b><span className="chip">{L[site.status]}</span></div>
+        <div className="progress mt mb"><div style={{ width: pct + '%' }} /></div>
+        <div className="stat-grid">
+          <div><div className="muted small">{L.contractAmount}</div><b className="num">{fmtRs(site.contractAmount)}</b></div>
+          <div><div className="muted small">{L.variationsTotal}</div><b className="num">{fmtRs(tot.variations)}</b></div>
+          <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(tot.contractTotal)}</b></div>
+          <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(tot.received)}</b></div>
+          <div><div className="muted small">{L.remaining}</div><b className="num neg">{fmtRs(tot.remaining)}</b></div>
+          <div><div className="muted small">{L.labor}</div><b className="num">{fmtRs(tot.labor)}</b></div>
+          <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(tot.material)}</b></div>
+          <div><div className="muted small">{L.profit}</div><b className={'num ' + (tot.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(tot.profit)}</b></div>
+        </div>
+      </div>
+
+      <div className="card mb"><h3><Icon name="arrowDown" />{L.gotMoney} — {owner?.name}</h3>
+        <div className="grid2">
+          <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={ownerAmt} onChange={e => setOwnerAmt(e.target.value)} /></div>
+          <div><label className="f">{L.method}</label><select className="input" value={ownerMethod} onChange={e => setOwnerMethod(e.target.value)}>
+            {['Cash', 'Bank', 'Easypaisa', 'JazzCash'].map(m => <option key={m}>{m}</option>)}</select></div>
+          <div><label className="f">{L.date}</label><input className="input num" type="date" value={ownerDate} onChange={e => setOwnerDate(e.target.value)} /></div>
+          <div><label className="f">{L.note}</label><input className="input" value={ownerNote} onChange={e => setOwnerNote(e.target.value)} /></div>
+          <div><label className="f">{L.photo}</label><input className="input" type="file" accept="image/*" onChange={e => readPhoto(e.target.files?.[0])} /></div>
+        </div>
+        <button className="btn btn-primary mt" disabled={!num(ownerAmt)} onClick={() => {
+          update(s => s.ownerPayments.unshift({ id: uid(), projectId: site.id, ownerId: site.ownerId, date: ownerDate, amount: num(ownerAmt), method: ownerMethod, note: ownerNote, voided: false, photo: photoRef.current || undefined }),
+            'owner-payment', `${owner?.name} — ${fmtRs(num(ownerAmt))} (${ownerMethod})`);
+          photoRef.current = ''; setOwnerAmt(''); setOwnerNote(''); c.success('✓ ' + L.save);
+        }}>✓ {L.save}</button>
+        <div className="mt">
+          {state.ownerPayments.filter(p => p.projectId === site.id).map(p => (
+            <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}>
+              <span className="grow num">{p.date} · {p.method} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
+              {p.voided ? <span className="chip chip-red">{L.void}</span> :
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('ownerPayments', p.id, `${owner?.name} ${fmtRs(p.amount)}`)}>{L.voidIt}</button>}
+            </div>
+          ))}
+        </div>
+      </div>
+
+      <div className="card mb"><h3><Icon name="arrowUp" />{L.gaveMoney}</h3>
+        <label className="f">{L.worker} / {L.supplier}</label>
+        <select className="input" value={wpWorker} onChange={e => setWpWorker(e.target.value)}>
+          <option value="">—</option>
+          {state.workers.map(w => <option key={w.id} value={w.id}>{w.name} ({L[w.type]}) — {L.balance} {fmtRs(workerLedger(state, w.id).balance)}</option>)}
+        </select>
+        {wpLed && <p className="small">{L.earned}: <b className="num">{fmtRs(wpLed.earned)}</b> · {L.paid}: <b className="num">{fmtRs(wpLed.paid)}</b> · {L.balance}: <b className={'num ' + (wpLed.balance < 0 ? 'neg' : 'pos')}>{fmtRs(wpLed.balance)}</b>
+          {wpLed.balance < 0 && <span className="chip chip-red"> {L.advanceGiven}: {fmtRs(-wpLed.balance)}</span>}</p>}
+        <div className="grid2">
+          <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={wpAmt} onChange={e => setWpAmt(e.target.value)} /></div>
+          <div><label className="f">{L.type}</label><select className="input" value={wpType} onChange={e => setWpType(e.target.value as typeof wpType)}>
+            <option value="advance">{L.advance}</option><option value="weekly">{L.weekly}</option>
+            <option value="final">{L.final}</option><option value="payment">{L.paid}</option></select></div>
+          <div><label className="f">{L.date}</label><input className="input num" type="date" value={wpDate} onChange={e => setWpDate(e.target.value)} /></div>
+          <div><label className="f">{L.note}</label><input className="input" value={wpNote} onChange={e => setWpNote(e.target.value)} /></div>
+        </div>
+        {wp && wpLed && num(wpAmt) > Math.max(0, wpLed.balance) && <p><span className="chip chip-amber"><Icon name="alert" size={15} />{L.warningAdvance}</span></p>}
+        <div className="row wrap mt">
+          <button className="btn btn-primary" disabled={!wp || !num(wpAmt)} onClick={() => {
+            if (isLocked(state, wp!.id, wpDate)) { c.showToast( L.lockedPeriod); return; }
+            update(s => s.workerPayments.unshift({ id: uid(), workerId: wp!.id, projectId: site.id, date: wpDate, amount: num(wpAmt), type: wpType, note: wpNote, voided: false }),
+              'worker-payment', `${wp!.name} — ${fmtRs(num(wpAmt))} (${wpType})`);
+            setWpAmt(''); setWpNote(''); c.success('✓ ' + L.save);
+          }}>✓ {L.save}</button>
+          {wp && <button className="btn" onClick={() => slip(wp.name, num(wpAmt), wpDate, (wpLed?.balance ?? 0) - num(wpAmt))}><Icon name="file" />{L.printSlip}</button>}
+        </div>
+        <div className="mt">
+          {state.workerPayments.filter(p => p.projectId === site.id).slice(0, 15).map(p => {
+            const w = state.workers.find(x => x.id === p.workerId);
+            return <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}>
+              <span className="grow"><span className="num">{p.date}</span> · {w?.name} · {p.type} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
+              {p.voided ? <span className="chip chip-red">{L.void}</span> : <>
+                <button className="btn btn-sm" onClick={() => w && slip(w.name, p.amount, p.date, workerLedger(state, w.id).balance)}><Icon name="file" size={19} /></button>
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('workerPayments', p.id, `${w?.name} ${fmtRs(p.amount)}`)}>{L.voidIt}</button></>}
+            </div>;
+          })}
+        </div>
+      </div>
+
+      <div className="card mb"><h3><Icon name="box" />{L.addExpense}</h3>
+        <div className="grid2">
+          <div><label className="f">{L.type}</label><select className="input" value={expCat} onChange={e => setExpCat(e.target.value)}>
+            {EXPENSE_CATEGORIES.map(x => <option key={x} value={x}>{catLabel(x, state.settings.lang)}</option>)}</select></div>
+          <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={expAmt} onChange={e => setExpAmt(e.target.value)} /></div>
+          <div><label className="f">{L.supplier}</label><select className="input" value={expSupplier} onChange={e => setExpSupplier(e.target.value)}>
+            <option value="">—</option>{state.workers.filter(w => w.type === 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+          <div><label className="f">{L.date}</label><input className="input num" type="date" value={expDate} onChange={e => setExpDate(e.target.value)} /></div>
+          <div><label className="f">{L.note}</label><input className="input" value={expNote} onChange={e => setExpNote(e.target.value)} /></div>
+          <div><label className="f">{L.photo}</label><input className="input" type="file" accept="image/*" onChange={e => readPhoto(e.target.files?.[0], expPhotoRef)} /></div>
+        </div>
+        <button className="btn btn-primary mt" disabled={!num(expAmt)} onClick={() => {
+          update(s => s.expenses.unshift({ id: uid(), projectId: site.id, date: expDate, category: expCat, amount: num(expAmt), supplierId: expSupplier || undefined, note: expNote, voided: false, photo: expPhotoRef.current || undefined }),
+            'expense', `${expCat} — ${fmtRs(num(expAmt))}`);
+          expPhotoRef.current = ''; setExpAmt(''); setExpNote(''); c.success('✓ ' + L.save);
+        }}>✓ {L.save}</button>
+        <div className="mt">
+          {state.expenses.filter(e => e.projectId === site.id).map(e => (
+            <div key={e.id} className={'row wrap ' + (e.voided ? 'voided' : '')}>
+              <span className="grow"><span className="num">{e.date}</span> · {catLabel(e.category, state.settings.lang)} {e.note}{e.photo ? ' · ' + L.photo : ''}</span><b className="num">{fmtRs(e.amount)}</b>
+              {e.voided ? <span className="chip chip-red">{L.void}</span> :
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('expenses', e.id, `${e.category} ${fmtRs(e.amount)}`)}>{L.voidIt}</button>}
+            </div>
+          ))}
+        </div>
+        {state.workers.filter(w => w.type === 'supplier').map(w => { const led = workerLedger(state, w.id); return (
+          <p key={w.id} className="small">{w.name}: {L.bought} <b className="num">{fmtRs(led.earned)}</b> · {L.paid} <b className="num">{fmtRs(led.paid)}</b> · {L.remaining} <b className="num neg">{fmtRs(led.balance)}</b></p>); })}
+      </div>
+
+      <SitePhotos {...c} />
+      <div className="grid2">
+        <div className="card"><h3><Icon name="plus" />{L.variation}</h3>
+          <label className="f">{L.workDesc}</label><input className="input" value={varDesc} onChange={e => setVarDesc(e.target.value)} />
+          <label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={varAmt} onChange={e => setVarAmt(e.target.value)} />
+          <button className="btn btn-primary mt" disabled={!varDesc || !num(varAmt)} onClick={() => {
+            update(s => s.variations.unshift({ id: uid(), projectId: site.id, date: today(), description: varDesc, amount: num(varAmt), voided: false }),
+              'variation', `${varDesc} — ${fmtRs(num(varAmt))}`); setVarDesc(''); setVarAmt('');
+          }}>✓ {L.add}</button>
+          {state.variations.filter(v => v.projectId === site.id).map(v => (
+            <div key={v.id} className={'row wrap mt ' + (v.voided ? 'voided' : '')}><span className="grow">{v.description}</span><b className="num">{fmtRs(v.amount)}</b>
+              {!v.voided && <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('variations', v.id, v.description)}>{L.voidIt}</button>}</div>
+          ))}
+        </div>
+        <div className="card"><h3><Icon name="calendar" />{L.installment}</h3>
+          <label className="f">{L.note}</label><input className="input" value={instLabel} onChange={e => setInstLabel(e.target.value)} placeholder="Chhat par / On roof slab" />
+          <label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={instAmt} onChange={e => setInstAmt(e.target.value)} />
+          <label className="f">{L.date}</label><input className="input num" type="date" value={instDate} onChange={e => setInstDate(e.target.value)} />
+          <button className="btn btn-primary mt" disabled={!instLabel || !num(instAmt)} onClick={() => {
+            update(s => s.installments.push({ id: uid(), projectId: site.id, label: instLabel, amount: num(instAmt), dueDate: instDate, paid: false }),
+              'installment', `${instLabel} — ${fmtRs(num(instAmt))} — ${instDate}`); setInstLabel(''); setInstAmt('');
+          }}>✓ {L.add}</button>
+          {state.installments.filter(i => i.projectId === site.id).map(i => (
+            <div key={i.id} className="row wrap mt"><span className="grow">{i.label} · <span className="num">{i.dueDate}</span></span><b className="num">{fmtRs(i.amount)}</b>
+              {i.paid ? <span className="chip chip-green">✓ {L.paid}</span> : i.dueDate < today() ? <span className="chip chip-red">{L.overdue}</span> : <span className="chip chip-blue">{L.upcoming}</span>}
+              {!i.paid && <button className="btn btn-sm" onClick={() => update(s => { s.installments.find(x => x.id === i.id)!.paid = true; }, 'installment-paid', i.label)}>✓</button>}
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+
+function VoiceEntry(c: Ctx) {
+  const { state, L, update, site } = c;
+  const [text, setText] = useState('');
+  const [draft, setDraft] = useState<VoiceDraft | null>(null);
+  const [listening, setListening] = useState(false);
+  const [err, setErr] = useState('');
+  const recRef = useRef<{ stop: () => void } | null>(null);
+  const people = [
+    ...state.owners.map(o => ({ id: o.id, name: o.name, isOwner: true })),
+    ...state.workers.map(w => ({ id: w.id, name: w.name, isOwner: false })),
+  ];
+  const parse = (txt: string) => {
+    const d = parseVoiceEntry(txt, people);
+    setDraft(d);
+    setErr(d ? '' : (state.settings.lang === 'ur'
+      ? 'سمجھ نہیں آیا — نام اور رقم لکھیں، مثلاً: Rashid ko 2000 diye'
+      : 'Could not understand — include a name and amount, e.g. "Rashid ko 2000 diye"'));
+  };
+  const SR = (window as unknown as { SpeechRecognition?: unknown; webkitSpeechRecognition?: unknown });
+  const Recognition = (SR.SpeechRecognition ?? SR.webkitSpeechRecognition) as
+    (new () => { lang: string; interimResults: boolean; onresult: ((e: { results: { [i: number]: { [j: number]: { transcript: string } } } }) => void) | null;
+      onerror: (() => void) | null; onend: (() => void) | null; start: () => void; stop: () => void }) | undefined;
+  const listen = () => {
+    if (listening) { recRef.current?.stop(); setListening(false); return; }
+    if (!Recognition) { setErr(L.voiceNoSupport); return; }
+    const rec = new Recognition(); recRef.current = rec;
+    rec.lang = 'ur-PK'; rec.interimResults = false;
+    rec.onresult = e => { const txt = e.results[0][0].transcript; setText(txt); parse(txt); };
+    rec.onerror = () => { setListening(false); setErr(L.voiceNoSupport); };
+    rec.onend = () => setListening(false);
+    setListening(true); rec.start();
+  };
+  return (
+    <div className="card mb"><h3><Icon name="mic" />{L.voice}</h3>
+      <p className="small muted">{L.voiceHint}</p>
+      {!Recognition && <p><span className="chip chip-amber"><Icon name="alert" size={15} />{L.voiceNoSupport}</span></p>}
+      <div className="row wrap">
+        <button className="btn btn-accent" disabled={!Recognition || c.role === 'viewer'} onClick={listen}>
+          <Icon name="mic" />{listening ? L.micStop : L.micStart}</button>
+        <input className="input grow" dir="auto" value={text} onChange={e => setText(e.target.value)}
+          placeholder="Rashid ko 2000 diye" onKeyDown={e => e.key === 'Enter' && parse(text)} />
+        <button className="btn btn-primary" disabled={!text.trim()} onClick={() => parse(text)}>✓</button>
+      </div>
+      {err && <p className="neg" style={{ fontWeight: 700 }}>{err}</p>}
+      {draft && (
+        <div className="card mt" style={{ borderColor: 'var(--accent)' }}>
+          <b>{L.draft}</b>
+          <div className="grid2 mt">
+            <div><label className="f">{L.name}</label>
+              <select className="input" value={draft.personId} onChange={e => {
+                const person = people.find(x => x.id === e.target.value)!;
+                setDraft({ ...draft, personId: person.id, personName: person.name, isOwner: person.isOwner });
+              }}>{people.map(x => <option key={x.id} value={x.id}>{x.name}{x.isOwner ? ` (${L.owner})` : ''}</option>)}</select></div>
+            <div><label className="f">{L.amount}</label>
+              <input className="input num" inputMode="numeric" value={draft.amount}
+                onChange={e => setDraft({ ...draft, amount: num(e.target.value) })} /></div>
+            {!draft.isOwner && <div><label className="f">{L.type}</label>
+              <select className="input" value={draft.type} onChange={e => setDraft({ ...draft, type: e.target.value as VoiceDraft['type'] })}>
+                <option value="advance">{L.advance}</option><option value="weekly">{L.weekly}</option>
+                <option value="final">{L.final}</option><option value="payment">{L.paid}</option></select></div>}
+          </div>
+          <p className="small muted">“{draft.raw}”</p>
+          <div className="row wrap">
+            <button className="btn btn-primary" disabled={!draft.amount || c.role === 'viewer'} onClick={() => {
+              if (!site) { c.showToast(L.empty); return; }
+              if (draft.isOwner) {
+                const proj = state.projects.find(x => x.ownerId === draft.personId) ?? site;
+                update(s2 => s2.ownerPayments.unshift({ id: uid(), projectId: proj.id, ownerId: draft.personId, date: today(), amount: draft.amount, method: 'Cash', note: 'Voice: ' + draft.raw, voided: false }),
+                  'voice-payment', `${draft.personName} — ${fmtRs(draft.amount)} (voice)`);
+              } else {
+                if (isLocked(state, draft.personId, today())) { c.showToast( L.lockedPeriod); return; }
+                const w = state.workers.find(x => x.id === draft.personId);
+                update(s2 => s2.workerPayments.unshift({ id: uid(), workerId: draft.personId, projectId: w?.projectId ?? site.id, date: today(), amount: draft.amount, type: draft.type, note: 'Voice: ' + draft.raw, voided: false }),
+                  'voice-payment', `${draft.personName} — ${fmtRs(draft.amount)} (voice)`);
+              }
+              setDraft(null); setText(''); c.success('✓ ' + L.save);
+            }}>✓ {L.confirmSave}</button>
+            <button className="btn" onClick={() => setDraft(null)}>{L.cancel}</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SitePhotos(c: Ctx) {
+  const { state, L, update, site } = c;
+  const [caption, setCaption] = useState('');
+  if (!site) return null;
+  const photos = state.sitePhotos.filter(x => x.projectId === site.id);
+  return (
+    <div className="card mb"><h3><Icon name="camera" />{L.sitePhotos} — {site.name}</h3>
+      <div className="row wrap">
+        <input className="input grow" placeholder={L.caption} value={caption} onChange={e => setCaption(e.target.value)} />
+        <label className="btn btn-primary" style={{ display: 'inline-flex', alignItems: 'center' }}><Icon name="camera" />{L.add}
+          <input type="file" accept="image/*" style={{ display: 'none' }} disabled={c.role === 'viewer'} onChange={e => {
+            const f = e.target.files?.[0]; if (!f) return;
+            const r = new FileReader();
+            r.onload = () => update(s => s.sitePhotos.unshift({ id: uid(), projectId: site.id, date: today(), caption, photo: String(r.result) }),
+              'site-photo', `${site.name} — ${caption || L.sitePhotos}`);
+            r.readAsDataURL(f); setCaption('');
+          }} /></label>
+      </div>
+      {photos.length > 0
+        ? <div className="row wrap mt">{photos.map(x => (
+            <figure key={x.id} style={{ margin: 0 }}>
+              <img className="thumb" src={x.photo} alt={x.caption || L.sitePhotos} />
+              <figcaption className="small muted"><span className="num">{x.date}</span> {x.caption}</figcaption>
+            </figure>))}</div>
+        : <p className="muted small">{L.empty}</p>}
+    </div>
+  );
+}
+
+function QuotationView(c: Ctx) {
+  const { state, L, update } = c;
+  const [clientName, setClientName] = useState(''); const [clientPhone, setClientPhone] = useState('');
+  const [siteName, setSiteName] = useState(''); const [discount, setDiscount] = useState('');
+  const [notes, setNotes] = useState('');
+  const [items, setItems] = useState<QuotationItem[]>([{ description: '', qty: 1, rate: 0 }]);
+  const tot = quotationTotals(items, num(discount));
+  const printQuote = (q: { clientName: string; clientPhone: string; siteName: string; items: QuotationItem[]; discount: number; notes: string; date: string }) => {
+    const t2 = quotationTotals(q.items, q.discount);
+    printHtml(L.quotation, `
+      ${state.profile.logo ? `<img src="${state.profile.logo}" style="height:72px" />` : ''}
+      <h1>${escHtml(state.profile.businessName || L.app)}</h1>
+      <p>${escHtml(state.profile.phone)} · ${escHtml(state.profile.address)}</p>
+      <h2>${L.quotation}</h2>
+      <p>${L.client}: <b>${escHtml(q.clientName)}</b> ${escHtml(q.clientPhone)} · ${L.site}: ${escHtml(q.siteName)} · ${L.date}: ${q.date}</p>
+      <table><tr><th>${L.workDesc}</th><th>${L.qty}</th><th>${L.rate}</th><th>${L.total}</th></tr>
+      ${t2.lines.map(l => `<tr><td>${escHtml(l.description)}</td><td>${l.qty}</td><td>${fmtRs(l.rate)}</td><td>${fmtRs(l.total)}</td></tr>`).join('')}
+      <tr><td colspan="3">${L.subtotal}</td><td>${fmtRs(t2.subtotal)}</td></tr>
+      ${t2.discount ? `<tr><td colspan="3">${L.discount}</td><td>-${fmtRs(t2.discount)}</td></tr>` : ''}
+      <tr><td colspan="3"><b>${L.total}</b></td><td class="big">${fmtRs(t2.total)}</td></tr></table>
+      <p>${escHtml(q.notes)}</p>`);
+  };
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="file" size={26} />{L.quotation}</h2>
+      <div className="card mb">
+        <div className="grid2">
+          <div><label className="f">{L.client}</label><input className="input" value={clientName} onChange={e => setClientName(e.target.value)} /></div>
+          <div><label className="f">{L.phone}</label><input className="input num" value={clientPhone} onChange={e => setClientPhone(e.target.value)} /></div>
+          <div><label className="f">{L.site}</label><input className="input" value={siteName} onChange={e => setSiteName(e.target.value)} /></div>
+          <div><label className="f">{L.discount}</label><input className="input num" inputMode="numeric" value={discount} onChange={e => setDiscount(e.target.value)} /></div>
+        </div>
+        {items.map((it, i) => (
+          <div key={i} className="row wrap mt">
+            <input className="input grow" placeholder={L.workDesc} value={it.description}
+              onChange={e => setItems(items.map((x, j) => j === i ? { ...x, description: e.target.value } : x))} />
+            <input className="input num" style={{ maxWidth: 100 }} inputMode="numeric" aria-label={L.qty} value={it.qty}
+              onChange={e => setItems(items.map((x, j) => j === i ? { ...x, qty: Number(e.target.value) || 0 } : x))} />
+            <input className="input num" style={{ maxWidth: 150 }} inputMode="numeric" aria-label={L.rate} value={it.rate}
+              onChange={e => setItems(items.map((x, j) => j === i ? { ...x, rate: num(e.target.value) } : x))} />
+            <b className="num">{fmtRs(tot.lines[i]?.total ?? 0)}</b>
+            <button className="btn btn-sm" disabled={items.length === 1} onClick={() => setItems(items.filter((_, j) => j !== i))}>✗</button>
+          </div>
+        ))}
+        <button className="btn btn-sm mt" onClick={() => setItems([...items, { description: '', qty: 1, rate: 0 }])}>+ {L.addItem}</button>
+        <label className="f">{L.note}</label>
+        <textarea className="input" rows={2} value={notes} onChange={e => setNotes(e.target.value)} />
+        <p>{L.subtotal}: <b className="num">{fmtRs(tot.subtotal)}</b> · {L.total}: <span className="big-num num">{fmtRs(tot.total)}</span></p>
+        <div className="row wrap">
+          <button className="btn btn-primary" disabled={!clientName || c.role === 'viewer'} onClick={() => {
+            const q = { id: uid(), date: today(), clientName, clientPhone, siteName, items, discount: num(discount), notes, voided: false };
+            update(s => s.quotations.unshift(q), 'quotation', `${clientName} — ${fmtRs(tot.total)}`);
+            c.success('✓ ' + L.save);
+          }}>✓ {L.save}</button>
+          <button className="btn" disabled={!clientName} onClick={() => printQuote({ clientName, clientPhone, siteName, items, discount: num(discount), notes, date: today() })}><Icon name="file" />PDF / {L.printSlip}</button>
+        </div>
+      </div>
+      {state.quotations.map(q => { const t2 = quotationTotals(q.items, q.discount); return (
+        <div key={q.id} className={'card mb row wrap ' + (q.voided ? 'voided' : '')}>
+          <div className="grow"><b>{q.clientName}</b> <span className="muted small num">{q.date} · {q.siteName}</span>
+            <div className="small">{q.items.map(i => i.description).filter(Boolean).join(' · ')}</div></div>
+          <b className="num">{fmtRs(t2.total)}</b>
+          <button className="btn btn-sm" onClick={() => printQuote(q)}><Icon name="file" size={19} />PDF</button>
+          {!q.voided && <button className="btn btn-sm" disabled={c.role !== 'owner'}
+            onClick={() => update(s => { s.quotations.find(x => x.id === q.id)!.voided = true; }, 'quotation-void', q.clientName)}>{L.voidIt}</button>}
+          {q.voided && <span className="chip chip-red">{L.void}</span>}
+        </div>); })}
+      {!state.quotations.length && <EmptyState text={L.empty} />}
+    </div>
+  );
+}
+
+function People(c: Ctx) {
+  const { state, L, update } = c;
+  const [show, setShow] = useState<'' | 'owner' | 'site' | 'worker'>('');
+  const [name, setName] = useState(''); const [phone, setPhone] = useState('');
+  const [address, setAddress] = useState(''); const [msgLang, setMsgLang] = useState<MsgLang>('roman');
+  const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
+  const [kind, setKind] = useState<'daily' | 'contract'>('daily');
+  const [contractTotal, setContractTotal] = useState(''); const [contractDesc, setContractDesc] = useState('');
+  const [siteOwner, setSiteOwner] = useState(''); const [siteAmount, setSiteAmount] = useState('');
+  const [siteStatus, setSiteStatus] = useState<'active' | 'completed'>('active');
+  const [cnic, setCnic] = useState(''); const [startDate, setStartDate] = useState(today()); const [notes, setNotes] = useState('');
+  const reset = () => { setName(''); setPhone(''); setAddress(''); setCnic(''); setNotes(''); setShow(''); };
+
+  if (c.ledgerPerson) return <Ledger {...c} personId={c.ledgerPerson} back={() => c.setLedgerPerson('')} />;
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="people" size={26} />{L.people}</h2>
+      <div className="people-actions mb">
+        <button className="btn btn-primary" disabled={c.role === 'viewer'} onClick={() => setShow('owner')}>+ {L.addOwner}</button>
+        <button className="btn btn-primary" disabled={c.role === 'viewer'} onClick={() => setShow('site')}>+ {L.addSite}</button>
+        <button className="btn btn-accent" disabled={c.role === 'viewer'} onClick={() => setShow('worker')}>+ {L.addWorker}</button>
+      </div>
+      {show && (
+        <div className="card mb"><h3>{show === 'owner' ? L.addOwner : show === 'site' ? L.addSite : L.addWorker}</h3>
+          <label className="f">{L.name}</label><input className="input" value={name} onChange={e => setName(e.target.value)} />
+          {show !== 'site' && <><label className="f">{L.phone}</label><input className="input num" inputMode="tel" value={phone} onChange={e => setPhone(e.target.value)} placeholder="0300-1234567" />
+            <label className="f">{L.msgLang}</label><select className="input" value={msgLang} onChange={e => setMsgLang(e.target.value as MsgLang)}>
+              <option value="roman">Roman Urdu</option><option value="ur">اردو</option><option value="en">English</option></select></>}
+          {show === 'owner' && <><label className="f">{L.address}</label><input className="input" value={address} onChange={e => setAddress(e.target.value)} />
+            <label className="f">{L.note}</label><input className="input" value={notes} onChange={e => setNotes(e.target.value)} /></>}
+          {show === 'site' && <>
+            <label className="f">{L.owner}</label><select className="input" value={siteOwner} onChange={e => setSiteOwner(e.target.value)}>
+              <option value="">—</option>{state.owners.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
+            <label className="f">{L.contractAmount}</label><input className="input num" inputMode="numeric" value={siteAmount} onChange={e => setSiteAmount(e.target.value)} />
+            <label className="f">{L.status}</label><select className="input" value={siteStatus} onChange={e => setSiteStatus(e.target.value as typeof siteStatus)}>
+              <option value="active">{L.active}</option><option value="completed">{L.completed}</option></select>
+            <label className="f">{L.startDate}</label><input className="input num" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
+            <label className="f">{L.note}</label><input className="input" value={notes} onChange={e => setNotes(e.target.value)} /></>}
+          {show === 'worker' && <>
+            <label className="f">{L.type}</label><select className="input" value={wType} onChange={e => setWType(e.target.value as WorkerType)}>
+              <option value="mistri">{L.mistri}</option><option value="mazdoor">{L.mazdoor}</option>
+              <option value="helper">{L.helper}</option><option value="supplier">{L.supplier}</option></select>
+            <label className="f">{L.site}</label><select className="input" value={c.siteId} onChange={e => c.setSiteId(e.target.value)}>
+              {state.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+            {wType !== 'supplier' && <><label className="f">{L.type}</label><select className="input" value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
+              <option value="daily">{L.dailyWorker}</option><option value="contract">{L.contractWorker}</option></select></>}
+            {kind === 'daily' && wType !== 'supplier' && <><label className="f">{L.dailyRate}</label>
+              <input className="input num" inputMode="numeric" value={rate} onChange={e => setRate(e.target.value)} /></>}
+            <label className="f">CNIC ({L.note})</label><input className="input num" value={cnic} onChange={e => setCnic(e.target.value)} placeholder="35202-1234567-1" />
+            {kind === 'contract' && <><label className="f">{L.agreedTotal}</label>
+              <input className="input num" inputMode="numeric" value={contractTotal} onChange={e => setContractTotal(e.target.value)} />
+              <label className="f">{L.workDesc}</label><input className="input" value={contractDesc} onChange={e => setContractDesc(e.target.value)} /></>}
+          </>}
+          <div className="row wrap mt">
+            <button className="btn btn-primary" disabled={!name || (show === 'site' && !siteOwner)} onClick={() => {
+              if (show === 'owner') update(s => s.owners.push({ id: uid(), name, phone, address, notes, lang: msgLang }), 'add-owner', name);
+              else if (show === 'site') { const id = uid(); update(s => s.projects.push({ id, name, ownerId: siteOwner, contractAmount: num(siteAmount), startDate, status: siteStatus, notes }), 'add-site', name); c.setSiteId(id); }
+              else update(s => {
+                const id = uid();
+                s.workers.push({ id, name, phone, type: wType, projectId: c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang });
+                if (kind === 'daily' && wType !== 'supplier') s.rateHistory.push({ id: uid(), workerId: id, rate: num(rate), effectiveFrom: today() });
+              }, 'add-worker', `${name} (${wType})`);
+              reset(); c.success('✓ ' + L.save);
+            }}>✓ {L.save}</button>
+            <button className="btn" onClick={reset}>{L.cancel}</button>
+          </div>
+        </div>
+      )}
+      <h3>{L.owner}</h3>
+      {state.owners.map(o => {
+        const tot = state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p));
+        return <div key={o.id} className="card mb person-card"><Avatar name={o.name} />
+          <div className="grow person-main"><b className="person-name" title={o.name}>{o.name}</b><div className="small muted num person-phone">{o.phone || L.noNumber}</div>
+            <div className="person-stats num"><span>{L.totalContract} <b>{fmtRs(sum(tot.map(x => x.contractTotal)))}</b></span><span>{L.received} <b className="pos">{fmtRs(sum(tot.map(x => x.received)))}</b></span><span>{L.remaining} <b className="neg">{fmtRs(sum(tot.map(x => x.remaining)))}</b></span></div></div>
+          <button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button></div>;
+      })}
+      <h3>{L.worker} / {L.supplier}</h3>
+      {state.workers.map(w => { const led = workerLedger(state, w.id); return (
+        <div key={w.id} className="card mb person-card"><Avatar name={w.name} />
+          <div className="grow person-main"><b className="person-name" title={w.name}>{w.name}</b> <span className="chip">{L[w.type]}</span>
+            {w.kind === 'contract' && <span className="chip chip-blue">{L.contractWorker}</span>}
+            {!w.phone && <span className="chip chip-amber"><Icon name="alert" size={15} />{L.noNumber}</span>}
+            <div className="small muted person-sub">{w.kind === 'contract' ? `${L.agreedTotal}: ${fmtRs(w.contractTotal ?? 0)}` : w.type !== 'supplier' ? `${L.dailyRate}: ${fmtRs(w.dailyRate)}` : ''} · {state.projects.find(p => p.id === w.projectId)?.name}</div>
+            <div className="person-stats num"><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span>
+              {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}: {fmtRs(-led.balance)}</span>}</div></div>
+          <button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button></div>); })}
+      {!state.owners.length && !state.workers.length && <div className="card muted">{L.empty}</div>}
+    </div>
+  );
+}
+
+function Ledger(c: Ctx & { personId: string; back: () => void }) {
+  const { state, L, update, personId } = c;
+  const [newRate, setNewRate] = useState(''); const [rateFrom, setRateFrom] = useState(today());
+  const [closeFrom, setCloseFrom] = useState(today().slice(0, 8) + '01'); const [closeTo, setCloseTo] = useState(today());
+  const owner = state.owners.find(o => o.id === personId);
+  const w = state.workers.find(x => x.id === personId);
+  const msg = buildMessage(state, personId, today());
+  const statement = () => {
+    if (!msg) return;
+    let rows = '';
+    if (w) {
+      rows = state.attendance.filter(a => a.workerId === w.id).sort((a, b) => a.date.localeCompare(b.date))
+        .map(a => `<tr><td>${a.date}</td><td>${a.status}</td><td>${fmtRs(a.rateUsed)}</td><td>${fmtRs(a.amount)}</td></tr>`).join('')
+        + state.workerPayments.filter(p => p.workerId === w.id).map(p => `<tr><td>${p.date}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
+    } else if (owner) {
+      rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
+    }
+    printHtml(L.statement, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${escHtml(msg.name)} — ${L.statement}</h2>
+      <table>${rows}</table><pre style="white-space:pre-wrap;font-family:inherit">${escHtml(msg.text)}</pre>`);
+  };
+  return (
+    <div>
+      <button className="btn btn-sm mb" onClick={c.back}>← {L.people}</button>
+      <div className="card mb">
+        <div className="row wrap"><Avatar name={(owner ?? w)?.name ?? ''} />
+          <div className="grow"><h2>{(owner ?? w)?.name}</h2><div className="muted num small">{(owner ?? w)?.phone || L.noNumber}</div></div></div>
+        {w && (() => { const led = workerLedger(state, w.id); return <>
+          <div className="stat-grid mt">
+            <div><div className="muted small">{w.type === 'supplier' ? L.bought : L.earned}</div><div className="big-num num">{fmtRs(led.earned)}</div></div>
+            <div><div className="muted small">{L.paid}</div><div className="big-num num">{fmtRs(led.paid)}</div></div>
+            <div><div className="muted small">{L.balance}</div><div className={'big-num num ' + (led.balance < 0 ? 'neg' : 'pos')}>{fmtRs(led.balance)}</div>
+              {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}: {fmtRs(-led.balance)}</span>}</div>
+          </div>
+          <p className="small">{L.full}: {led.fullDays} · {L.half}: {led.halfDays} · {L.absent}: {led.absentDays}
+            {w.kind === 'daily' && w.type !== 'supplier' && <> · {L.dailyRate}: <b className="num">{fmtRs(w.dailyRate)}</b></>}
+            {w.kind === 'contract' && <> · {w.contractDesc}</>}</p>
+        </>; })()}
+        {owner && state.projects.filter(p => p.ownerId === owner.id).map(p => { const tot = projectTotals(state, p); return (
+          <p key={p.id}>{p.name}: {L.totalContract} <b className="num">{fmtRs(tot.contractTotal)}</b> · {L.received} <b className="num pos">{fmtRs(tot.received)}</b> · {L.remaining} <b className="num neg">{fmtRs(tot.remaining)}</b></p>); })}
+        <div className="row wrap mt">
+          {msg?.phone && <a className="btn btn-primary" style={{ textDecoration: 'none' }} target="_blank" rel="noreferrer" href={waLink(msg.phone, msg.text)}><Icon name="chat" />WhatsApp {L.statement}</a>}
+          <button className="btn" onClick={statement}><Icon name="file" />PDF / {L.printSlip}</button>
+        </div>
+        {msg && <div className="msg-preview mt">{msg.text}</div>}
+      </div>
+
+      {(owner || w) && c.role !== 'viewer' && (
+        <div className="card mb"><h3><Icon name="edit" />{L.name} / {L.phone} / {L.msgLang}</h3>
+          <div className="grid2">
+            <div><label className="f">{L.name}</label><input className="input" defaultValue={(owner ?? w)!.name} key={'n'+personId}
+              onBlur={e => { const v = e.target.value.trim(); if (v && v !== (owner ?? w)!.name) update(s2 => { const t2 = s2.owners.find(x => x.id === personId) ?? s2.workers.find(x => x.id === personId); if (t2) t2.name = v; }, 'edit-person', v); }} /></div>
+            <div><label className="f">{L.phone}</label><input className="input num" inputMode="tel" defaultValue={(owner ?? w)!.phone} key={'p'+personId}
+              onBlur={e => { if (e.target.value !== (owner ?? w)!.phone) update(s2 => { const t2 = s2.owners.find(x => x.id === personId) ?? s2.workers.find(x => x.id === personId); if (t2) t2.phone = e.target.value; }, 'edit-person', (owner ?? w)!.name + ' phone'); }} /></div>
+            <div><label className="f">{L.msgLang}</label><select className="input" value={(owner ?? w)!.lang}
+              onChange={e => update(s2 => { const t2 = s2.owners.find(x => x.id === personId) ?? s2.workers.find(x => x.id === personId); if (t2) t2.lang = e.target.value as MsgLang; }, 'edit-person', (owner ?? w)!.name + ' lang')}>
+              <option value="roman">Roman Urdu</option><option value="ur">اردو</option><option value="en">English</option></select></div>
+            {w && <div><label className="f">CNIC</label><input className="input num" defaultValue={w.cnic ?? ''} key={'c'+personId}
+              onBlur={e => update(s2 => { const t2 = s2.workers.find(x => x.id === personId); if (t2) t2.cnic = e.target.value || undefined; }, 'edit-person', w.name + ' CNIC')} /></div>}
+            {owner && <div><label className="f">{L.address}</label><input className="input" defaultValue={owner.address} key={'a'+personId}
+              onBlur={e => update(s2 => { const t2 = s2.owners.find(x => x.id === personId); if (t2) t2.address = e.target.value; }, 'edit-person', owner.name + ' address')} /></div>}
+          </div>
+          {w?.cnic && <p className="small muted num">CNIC: {w.cnic}</p>}
+          {owner?.notes && <p className="small muted">{owner.notes}</p>}
+        </div>
+      )}
+
+      {w && w.kind === 'daily' && w.type !== 'supplier' && (
+        <div className="card mb"><h3>{L.rateChange}</h3>
+          <p className="small muted">{state.rateHistory.filter(r => r.workerId === w.id).sort((a, b) => a.effectiveFrom.localeCompare(b.effectiveFrom))
+            .map(r => `${r.effectiveFrom}: ${fmtRs(r.rate)}`).join(' · ') || fmtRs(w.dailyRate)}</p>
+          <div className="grid2">
+            <div><label className="f">{L.newRate}</label><input className="input num" inputMode="numeric" value={newRate} onChange={e => setNewRate(e.target.value)} /></div>
+            <div><label className="f">{L.fromDate}</label><input className="input num" type="date" value={rateFrom} onChange={e => setRateFrom(e.target.value)} /></div>
+          </div>
+          <div className="row wrap mt">
+            <button className="btn btn-primary" disabled={!num(newRate) || c.role !== 'owner'} onClick={() => {
+              update(s => { s.rateHistory.push({ id: uid(), workerId: w.id, rate: num(newRate), effectiveFrom: today() }); s.workers.find(x => x.id === w.id)!.dailyRate = num(newRate); },
+                'rate-change', `${w.name} ${L.fromToday}`, fmtRs(w.dailyRate), fmtRs(num(newRate))); setNewRate(''); c.showToast('✓');
+            }}>{L.fromToday}</button>
+            <button className="btn" disabled={!num(newRate) || !rateFrom || c.role !== 'owner'} onClick={() => {
+              update(s => { s.rateHistory.push({ id: uid(), workerId: w.id, rate: num(newRate), effectiveFrom: rateFrom }); if (rateFrom <= today()) s.workers.find(x => x.id === w.id)!.dailyRate = num(newRate); },
+                'rate-change', `${w.name} ${L.fromDate} ${rateFrom}`, fmtRs(w.dailyRate), fmtRs(num(newRate))); setNewRate(''); c.showToast('✓');
+            }}>{L.fromDate}</button>
+          </div>
+        </div>
+      )}
+
+      {w && (
+        <div className="card mb"><h3><Icon name="lock" />{L.closePeriod}</h3>
+          <div className="grid2">
+            <div><label className="f">{L.date} ←</label><input className="input num" type="date" value={closeFrom} onChange={e => setCloseFrom(e.target.value)} /></div>
+            <div><label className="f">{L.date} →</label><input className="input num" type="date" value={closeTo} onChange={e => setCloseTo(e.target.value)} /></div>
+          </div>
+          <button className="btn btn-accent mt" disabled={c.role !== 'owner'} onClick={() => update(s => s.settlements.push({ id: uid(), workerId: w.id, from: closeFrom, to: closeTo, closedAt: new Date().toISOString(), unlocked: false }),
+            'settlement-close', `${w.name} ${closeFrom} → ${closeTo}`)}><Icon name="lock" />{L.closePeriod}</button>
+          {state.settlements.filter(s => s.workerId === w.id).map(s => (
+            <div key={s.id} className="row wrap mt"><span className="grow num">{s.from} → {s.to}</span>
+              {s.unlocked ? <span className="chip chip-amber">{L.unlock} ✓</span> : <>
+                <span className="chip chip-red"><Icon name="lock" size={15} /></span>
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => update(x => { x.settlements.find(y => y.id === s.id)!.unlocked = true; }, 'settlement-unlock', `${w.name} ${s.from} → ${s.to}`)}>{L.unlock}</button></>}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <div className="card"><h3>{L.ledger}</h3>
+        {w && <>
+          {state.attendance.filter(a => a.workerId === w.id).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 31).map(a => (
+            <div key={a.id} className="row wrap"><span className="grow num">{a.date}</span><span className="chip">{a.status}</span>
+              <span className="muted num small">{fmtRs(a.rateUsed)}</span><b className="num">{fmtRs(a.amount)}</b></div>
+          ))}
+          {w.type === 'supplier' && state.expenses.filter(e => e.supplierId === w.id).map(e => (
+            <div key={e.id} className={'row wrap ' + (e.voided ? 'voided' : '')}><span className="grow num">{e.date} · {e.category} {e.note}</span>
+              <b className="num">{fmtRs(e.amount)}</b>{e.voided && <span className="chip chip-red">{L.void}</span>}</div>
+          ))}
+          {state.workerPayments.filter(p => p.workerId === w.id).map(p => (
+            <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}><span className="grow num">{p.date} · {p.type} {p.note}</span>
+              <b className="num">-{fmtRs(p.amount)}</b>{p.voided && <span className="chip chip-red">{L.void}</span>}</div>
+          ))}
+        </>}
+        {owner && state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => (
+          <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}><span className="grow num">{p.date} · {p.method} {p.note}</span>
+            <b className="num">{fmtRs(p.amount)}</b>{p.voided && <span className="chip chip-red">{L.void}</span>}</div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+interface QueueItem { personId: string; name: string; phone: string; text: string; status: 'pending' | 'sent' | 'skipped' | 'copied' | 'sms' }
+function SendQueue(c: Ctx) {
+  const { state, L, update } = c;
+  const [mode, setMode] = useState<'today' | 'monthly' | 'due' | 'manual' | 'reminders'>('today');
+  const [scheduleAt, setScheduleAt] = useState('');
+  const [apiBusy, setApiBusy] = useState(false);
+  const [picked, setPicked] = useState<Record<string, boolean>>({});
+  const [queue, setQueue] = useState<QueueItem[]>([]);
+  const allPeople = [...state.owners.map(o => o.id), ...state.workers.map(w => w.id)];
+  const generate = () => {
+    const td = today(); let ids: string[] = [];
+    if (mode === 'today') {
+      const set = new Set<string>();
+      state.attendance.filter(a => a.date === td).forEach(a => set.add(a.workerId));
+      state.workerPayments.filter(p => p.date === td && !p.voided).forEach(p => set.add(p.workerId));
+      state.ownerPayments.filter(p => p.date === td && !p.voided).forEach(p => set.add(p.ownerId));
+      state.expenses.filter(e => e.date === td && !e.voided && e.supplierId).forEach(e => set.add(e.supplierId!));
+      ids = [...set];
+    } else if (mode === 'reminders') ids = dueReminders(state, td).ownerIds;
+    else if (mode === 'monthly') ids = allPeople;
+    else if (mode === 'due') ids = allPeople.filter(id => {
+      const o = state.owners.find(x => x.id === id);
+      if (o) return sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining)) > 0;
+      return workerLedger(state, id).balance !== 0;
+    });
+    else ids = allPeople.filter(id => picked[id]);
+    setQueue(ids.map(id => {
+      const m = buildMessage(state, id, td)!;
+      let text = m.text;
+      if (mode === 'reminders') {
+        const lines = dueReminders(state, td).installments
+          .filter(i => state.projects.find(pr => pr.id === i.projectId)?.ownerId === id)
+          .map(i => `${i.label}: ${fmtRs(i.amount)} (${i.dueDate})`);
+        if (lines.length) text += '\n' + lines.join('\n');
+      }
+      return { personId: id, name: m.name, phone: m.phone, text, status: 'pending' as const };
+    }).filter(Boolean));
+  };
+  const qp = queueProgress(queue); const done = qp.done;
+  const mark = (i: number, status: QueueItem['status']) => {
+    const q = queue[i];
+    setQueue(queue.map((x, j) => j === i ? { ...x, status } : x));
+    update(s => {
+      s.messageLog.unshift({ id: uid(), personId: q.personId, personName: q.name, phone: q.phone, text: q.text, status: status === 'pending' ? 'skipped' : status, at: new Date().toISOString() });
+      if (status === 'sent' && s.owners.some(o => o.id === q.personId)) {
+        s.ownerReminderLast = { ...(s.ownerReminderLast ?? {}), [q.personId]: new Date().toISOString() };
+      }
+    }, 'message', `${q.name} — ${status}`);
+  };
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="chat" size={26} />{L.sendAll}</h2>
+      <p className="small muted send-intro">WhatsApp wa.me — har shakhs ko sirf us ka apna hisaab. / Each person gets only their own account.</p>
+      <div className="row wrap mb">
+        {([['today', L.todayEntries], ['monthly', L.monthlyAll], ['due', L.onlyDue], ['reminders', L.reminders], ['manual', L.manualPick]] as const).map(([m, label]) => (
+          <button key={m} className={'btn btn-sm' + (mode === m ? ' btn-primary' : '')} onClick={() => setMode(m)}>{label}</button>
+        ))}
+      </div>
+      {mode === 'manual' && <div className="card mb">
+        {allPeople.map(id => { const p = state.owners.find(o => o.id === id) ?? state.workers.find(w => w.id === id); return (
+          <label key={id} className="row" style={{ minHeight: 48 }}>
+            <input type="checkbox" style={{ width: 26, height: 26 }} checked={!!picked[id]} onChange={e => setPicked({ ...picked, [id]: e.target.checked })} />
+            {p?.name}</label>); })}
+      </div>}
+      <div className="row wrap mb">
+        <button className="btn btn-accent" onClick={generate}><Icon name="chat" />{L.sendAll}</button>
+        <span className="chip">{state.settings.whatsappMode === 'B' ? L.modeB : L.modeA}</span>
+      </div>
+      {state.scheduledMessages.filter(x => x.status === 'scheduled').length > 0 && (
+        <div className="card mb"><h3><Icon name="calendar" />{L.scheduled}</h3>
+          {state.scheduledMessages.filter(x => x.status === 'scheduled').map(x => (
+            <div key={x.id} className="row wrap mb">
+              <span className="grow"><b>{x.personName}</b> · <span className="num">{x.sendAt.slice(0, 16).replace('T', ' ')}</span>
+                {x.sendAt <= new Date().toISOString() && <span className="chip chip-red"> {L.dueSoon}</span>}</span>
+              <button className="btn btn-sm btn-primary" onClick={() => {
+                setQueue([{ personId: x.personId, name: x.personName, phone: x.phone, text: x.text, status: 'pending' }]);
+                update(s => { s.scheduledMessages.find(y => y.id === x.id)!.status = 'done'; }, 'message-scheduled', x.personName);
+              }}><Icon name="chat" size={19} />{L.send}</button>
+              <button className="btn btn-sm" onClick={() => update(s => { s.scheduledMessages.find(y => y.id === x.id)!.status = 'cancelled'; }, 'message-scheduled', x.personName)}>{L.cancel}</button>
+            </div>))}
+        </div>
+      )}
+      {queue.length > 0 && <>
+        <div className="card mb"><b>{L.progress}: <span className="num">{qp.sent} / {queue.length}</span> {L.sent} · <span className="num">{done} / {queue.length}</span> ✓</b>
+          <div className="progress mt"><div style={{ width: (queue.length ? done / queue.length * 100 : 0) + '%' }} /></div>
+          <div className="row wrap mt">
+            <label className="f" style={{ margin: 0 }}>{L.schedule}</label>
+            <input className="input num" type="datetime-local" style={{ maxWidth: 260 }} value={scheduleAt} onChange={e => setScheduleAt(e.target.value)} />
+            <button className="btn btn-sm" disabled={!scheduleAt} onClick={() => {
+              const pending = queue.filter(q => q.status === 'pending');
+              update(s => {
+                pending.forEach(q => s.scheduledMessages.unshift({ id: uid(), personId: q.personId, personName: q.name, phone: q.phone, text: q.text, sendAt: new Date(scheduleAt).toISOString(), status: 'scheduled' }));
+                pending.forEach(q => s.messageLog.unshift({ id: uid(), personId: q.personId, personName: q.name, phone: q.phone, text: q.text, status: 'scheduled', at: new Date().toISOString() }));
+              }, 'message-scheduled', `${pending.length} — ${scheduleAt}`);
+              setQueue([]); c.showToast('✓ ' + scheduleAt);
+            }}><Icon name="calendar" size={19} />{L.schedule}</button>
+          </div></div>
+        {queue.map((q, i) => (
+          <div key={q.personId + i} className="card mb">
+            <div className="row wrap"><Avatar name={q.name} />
+              <b className="grow">{q.name}</b>
+              {q.status === 'sent' && <span className="chip chip-green">✓ {L.sent}</span>}
+              {q.status === 'skipped' && <span className="chip">{L.skip}</span>}
+              {(q.status === 'copied' || q.status === 'sms') && <span className="chip chip-blue">✓ {q.status}</span>}
+              {q.status === 'pending' && <span className="chip chip-amber">{L.pending}</span>}
+              {!waNumber(q.phone) && <span className="chip chip-red"><Icon name="alert" size={15} />{L.noNumber}</span>}
+            </div>
+            <label className="f">{L.preview}</label>
+            <textarea className="input" rows={6} value={q.text} readOnly={c.role === 'viewer'} onChange={e => setQueue(queue.map((x, j) => j === i ? { ...x, text: e.target.value } : x))} />
+            <div className="row wrap mt">
+              {waNumber(q.phone) ? (
+                c.role === 'viewer'
+                  ? <span className="chip"><Icon name="eye" size={16} />{L.viewer}</span>
+                  : <a className="btn btn-primary" style={{ textDecoration: 'none' }} target="_blank" rel="noreferrer"
+                      href={waLink(q.phone, q.text)} onClick={() => mark(i, 'sent')}><Icon name="chat" />WhatsApp {L.send}</a>
+              ) : <>
+                <a className="btn" style={{ textDecoration: 'none' }} href={`sms:?&body=${encodeURIComponent(q.text)}`} onClick={() => mark(i, 'sms')}>{L.sms}</a>
+                <button className="btn" onClick={() => { navigator.clipboard?.writeText(q.text); mark(i, 'copied'); c.showToast('✓ ' + L.copy); }}>{L.copy}</button>
+              </>}
+              <button className="btn" onClick={() => { navigator.clipboard?.writeText(q.text); c.showToast('✓ ' + L.copy); }}>{L.copy}</button>
+              {state.settings.whatsappMode === 'B' && (
+                <button className="btn btn-accent" disabled={apiBusy || !waNumber(q.phone)} onClick={async () => {
+                  setApiBusy(true);
+                  const res = await sendWhatsAppApi(state.settings.whatsappApiToken, state.settings.whatsappPhoneNumberId, q.phone, q.text);
+                  setApiBusy(false);
+                  if (res.ok) { mark(i, 'sent'); c.success('✓ ' + res.message); }
+                  else {
+                    update(s => s.messageLog.unshift({ id: uid(), personId: q.personId, personName: q.name, phone: q.phone, text: q.text, status: 'failed', at: new Date().toISOString() }),
+                      'message', `${q.name} — failed`);
+                    c.showToast('✗ ' + res.message);
+                  }
+                }}><Icon name="bolt" />{L.sendApi}</button>
+              )}
+              <button className="btn" disabled={c.role === 'viewer'} onClick={() => mark(i, 'skipped')}>{L.skip}</button>
+            </div>
+          </div>
+        ))}
+      </>}
+      {queue.length === 0 && <EmptyState text={L.empty} />}
+    </div>
+  );
+}
+
+function Report(c: Ctx) {
+  const { state, L } = c;
+  const [search, setSearch] = useState('');
+  const exportCsv = () => {
+    const rows: (string | number)[][] = [['Theke Daar Khata export', today()], [],
+      ['Site', 'Owner', 'Contract', 'Variations', 'Total', 'Received', 'Remaining', 'Labor', 'Material', 'Profit']];
+    state.projects.forEach(p => { const tot = projectTotals(state, p); const o = state.owners.find(x => x.id === p.ownerId);
+      rows.push([p.name, o?.name ?? '', tot.contractTotal - tot.variations, tot.variations, tot.contractTotal, tot.received, tot.remaining, tot.labor, tot.material, tot.profit]); });
+    rows.push([], ['Person', 'Type', 'Earned/Bought', 'Paid', 'Balance', 'Full days', 'Half days']);
+    state.workers.forEach(w => { const led = workerLedger(state, w.id); rows.push([w.name, w.type, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
+    rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Rate used', 'Amount']);
+    state.attendance.forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.rateUsed, a.amount]));
+    download('theke-daar-khata.csv', '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
+  };
+  const [month, setMonth] = useState(today().slice(0, 7));
+  const mr = monthlyReport(state, month);
+  const monthLabor = mr.labor; const monthIn = mr.cashIn; const monthOut = mr.cashOut;
+  const multi = multiSiteTotals(state);
+  const maxBar = Math.max(1, ...state.projects.map(p => projectTotals(state, p).contractTotal));
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="chart" size={26} />{L.report}</h2>
+      <div className="row wrap mb"><label className="f" style={{ margin: 0 }}>{L.month}</label>
+        <input className="input num" type="month" style={{ maxWidth: 220 }} value={month} onChange={e => setMonth(e.target.value)} />
+        <button className="btn btn-sm" onClick={() => c.setTab('quotation')}><Icon name="file" size={19} />{L.quotation}</button></div>
+      <div className="stat-grid mb">
+        <div className="card stat-card"><span className="well well-green"><Icon name="arrowDown" size={22} /></span><div className="muted small">{month} · {L.cashIn}</div><div className="big-num num pos">{fmtRs(monthIn)}</div></div>
+        <div className="card stat-card"><span className="well well-amber"><Icon name="arrowUp" size={22} /></span><div className="muted small">{month} · {L.cashOut}</div><div className="big-num num neg">{fmtRs(monthOut)}</div></div>
+        <div className="card stat-card"><span className="well well-teal"><Icon name="people" size={22} /></span><div className="muted small">{month} · {L.labor}</div><div className="big-num num">{fmtRs(monthLabor)}</div></div>
+        <div className="card stat-card"><span className="well well-blue"><Icon name="box" size={22} /></span><div className="muted small">{month} · {L.material}</div><div className="big-num num">{fmtRs(mr.material)}</div></div>
+        <div className="card stat-card"><span className="well well-teal"><Icon name="chart" size={22} /></span><div className="muted small">{month} · {L.net}</div><div className={'big-num num ' + (mr.net >= 0 ? 'pos' : 'neg')}>{fmtRs(mr.net)}</div></div>
+      </div>
+      {Object.keys(mr.byCategory).length > 0 && (
+        <div className="card mb"><h3>{L.material} — {L.category} ({month})</h3>
+          {EXPENSE_CATEGORIES.filter(cat => mr.byCategory[cat]).map(cat => (
+            <div key={cat} className="row wrap"><span className="grow">{catLabel(cat, state.settings.lang)}</span><b className="num">{fmtRs(mr.byCategory[cat])}</b></div>))}
+        </div>
+      )}
+      <div className="card mb"><h3>{L.allSitesTotal}</h3>
+        <div className="stat-grid">
+          <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(multi.contractTotal)}</b></div>
+          <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(multi.received)}</b></div>
+          <div><div className="muted small">{L.remaining}</div><b className="num neg">{fmtRs(multi.remaining)}</b></div>
+          <div><div className="muted small">{L.labor}</div><b className="num">{fmtRs(multi.labor)}</b></div>
+          <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(multi.material)}</b></div>
+          <div><div className="muted small">{L.profit}</div><b className={'num ' + (multi.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(multi.profit)}</b></div>
+          <div><div className="muted small">{L.toPay}</div><b className="num neg">{fmtRs(multi.toPay)}</b></div>
+        </div>
+      </div>
+      <div className="card mb"><h3>{L.site} — {L.profit}</h3>
+        {state.projects.map(p => { const tot = projectTotals(state, p); return (
+          <div key={p.id} className="mb"><div className="row wrap"><b className="grow">{p.name}</b>
+            <span className="num">{fmtRs(tot.received)} / {fmtRs(tot.contractTotal)}</span>
+            <span className={'chip ' + (tot.profit >= 0 ? 'chip-green' : 'chip-red')}>{L.profit}: {fmtRs(tot.profit)}</span></div>
+            <div className="progress mt"><div style={{ width: Math.min(100, tot.contractTotal / maxBar * 100) + '%', background: 'var(--accent)' }} /></div>
+            <div className="small muted num">{L.labor}: {fmtRs(tot.labor)} · {L.material}: {fmtRs(tot.material)} · {L.remaining}: {fmtRs(tot.remaining)}</div>
+          </div>); })}
+        {!state.projects.length && <p className="muted">{L.empty}</p>}
+      </div>
+      <div className="card mb"><h3>{L.whoOwes}</h3>
+        <table><thead><tr><th>{L.name}</th><th>{L.earned}</th><th>{L.paid}</th><th>{L.balance}</th></tr></thead><tbody>
+          {state.owners.map(o => { const rem = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
+            return <tr key={o.id}><td>{o.name} ({L.owner})</td><td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).contractTotal)))}</td>
+              <td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).received)))}</td>
+              <td className="num neg"><b>{fmtRs(rem)}</b></td></tr>; })}
+          {state.workers.map(w => { const led = workerLedger(state, w.id);
+            return <tr key={w.id}><td>{w.name} ({L[w.type]})</td><td className="num">{fmtRs(led.earned)}</td>
+              <td className="num">{fmtRs(led.paid)}</td><td className={'num ' + (led.balance < 0 ? 'neg' : 'pos')}><b>{fmtRs(led.balance)}</b>
+              {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}</span>}</td></tr>; })}
+        </tbody></table>
+        <div className="row wrap mt">
+          <button className="btn btn-primary" onClick={exportCsv}><Icon name="download" />{L.exportCsv}</button>
+          <button className="btn" onClick={() => download('theke-daar-khata-backup.json', JSON.stringify(state, null, 2), 'application/json')}><Icon name="download" />JSON {L.backup}</button>
+          <button className="btn" onClick={() => printHtml(L.report, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${L.report} — ${month}</h2>
+            <table><tr><td>${L.cashIn}</td><td>${fmtRs(monthIn)}</td></tr><tr><td>${L.cashOut}</td><td>${fmtRs(monthOut)}</td></tr>
+            <tr><td>${L.labor}</td><td>${fmtRs(monthLabor)}</td></tr><tr><td>${L.material}</td><td>${fmtRs(mr.material)}</td></tr>
+            <tr><td><b>${L.net}</b></td><td class="big">${fmtRs(mr.net)}</td></tr></table>
+            <h2>${L.allSitesTotal}</h2><table>${state.projects.map(p2 => { const t2 = projectTotals(state, p2);
+              return `<tr><td>${escHtml(p2.name)}</td><td>${fmtRs(t2.contractTotal)}</td><td>${fmtRs(t2.received)}</td><td>${fmtRs(t2.remaining)}</td><td>${fmtRs(t2.profit)}</td></tr>`; }).join('')}</table>
+            <h2>${L.whoOwes}</h2><table>${state.workers.map(w2 => { const l2 = workerLedger(state, w2.id);
+              return `<tr><td>${escHtml(w2.name)}</td><td>${fmtRs(l2.earned)}</td><td>${fmtRs(l2.paid)}</td><td>${fmtRs(l2.balance)}</td></tr>`; }).join('')}</table>`)}><Icon name="file" />PDF {L.report}</button>
+          <button className="btn" onClick={() => c.setTab('send')}><Icon name="chat" />{L.sendAll}</button>
+        </div>
+      </div>
+      <div className="card mb"><h3>{L.messageLog}</h3>
+        <input className="input mb" placeholder={L.search} value={search} onChange={e => setSearch(e.target.value)} />
+        {state.messageLog.filter(m => !search || (m.personName + m.text).toLowerCase().includes(search.toLowerCase())).slice(0, 30).map(m => (
+          <div key={m.id} className="mb"><span className="chip">{m.status}</span> <b>{m.personName}</b>
+            <span className="muted small num"> {m.at.slice(0, 16).replace('T', ' ')}</span>
+            <pre className="small" style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: '.3rem 0' }}>{m.text}</pre></div>
+        ))}
+        {!state.messageLog.length && <p className="muted">{L.empty}</p>}
+      </div>
+      <div className="card"><h3>{L.audit}</h3>
+        {state.audit.slice(0, 40).map(a => <p key={a.id} className="small"><span className="muted num">{a.at.slice(0, 16).replace('T', ' ')}</span> — {a.detail || a.action}
+          {a.oldValue && <> · <span className="num">{a.oldValue} → {a.newValue}</span></>}</p>)}
+      </div>
+    </div>
+  );
+}
+
+function Settings(c: Ctx) {
+  const { state, L, update } = c;
+  const [pin, setPin] = useState(''); const [tplKey, setTplKey] = useState<TemplateKey>('owner');
+  const [tplLang, setTplLang] = useState<MsgLang>('roman');
+  const sync = syncStatus(state.settings.supabaseUrl, state.settings.supabaseAnonKey, state.pendingChanges, state.lastSyncAt);
+  const [rolePin, setRolePin] = useState(''); const [pinRole, setPinRole] = useState<Role>('munshi');
+  const [backups, setBackups] = useState<{ key: string; at: string }[]>([]);
+  const [syncBusy, setSyncBusy] = useState(false);
+  useEffect(() => { listAutoBackups().then(setBackups); }, []);
+  return (
+    <div>
+      <h2 className="section-title"><Icon name="settings" size={26} />{L.settings}</h2>
+      <div className="card mb"><h3>{L.profile}</h3>
+        <label className="f">{L.businessName}</label>
+        <input className="input" value={state.profile.businessName} onChange={e => update(s => { s.profile.businessName = e.target.value; s.demo = false; })} />
+        <label className="f">{L.phone}</label>
+        <input className="input num" value={state.profile.phone} onChange={e => update(s => { s.profile.phone = e.target.value; })} />
+        <label className="f">{L.address}</label>
+        <input className="input" value={state.profile.address} onChange={e => update(s => { s.profile.address = e.target.value; }, 'profile')} />
+        <label className="f">{L.logo}</label>
+        <div className="row wrap">
+          {state.profile.logo && <img className="thumb" src={state.profile.logo} alt={L.logo} />}
+          <input className="input grow" type="file" accept="image/*" disabled={c.role !== 'owner'} onChange={e => {
+            const f = e.target.files?.[0]; if (!f) return;
+            const r = new FileReader();
+            r.onload = () => update(s => { s.profile.logo = String(r.result); }, 'profile');
+            r.readAsDataURL(f);
+          }} />
+        </div>
+      </div>
+      <div className="card mb"><h3>{L.language} / {L.darkMode}</h3>
+        <div className="row wrap">
+          <button className={'btn' + (state.settings.lang === 'ur' ? ' btn-primary' : '')} onClick={() => update(s => { s.settings.lang = 'ur'; }, 'ui-pref')}>اردو (RTL)</button>
+          <button className={'btn' + (state.settings.lang === 'en' ? ' btn-primary' : '')} onClick={() => update(s => { s.settings.lang = 'en'; }, 'ui-pref')}>English</button>
+          <button className="btn" onClick={() => update(s => { s.settings.dark = !s.settings.dark; }, 'ui-pref')}><><Icon name={state.settings.dark ? 'sun' : 'moon'} />{state.settings.dark ? 'Light' : L.darkMode}</></button>
+        </div>
+        <div className="row wrap mt">
+          <button className={'btn' + (state.settings.largeText ? ' btn-primary' : '')}
+            onClick={() => update(s => { s.settings.largeText = !s.settings.largeText; }, 'ui-pref')}>A+ {L.largeText}</button>
+          <button className={'btn' + (state.settings.highContrast ? ' btn-primary' : '')}
+            onClick={() => update(s => { s.settings.highContrast = !s.settings.highContrast; }, 'ui-pref')}><Icon name="eye" />{L.highContrast}</button>
+          {'Notification' in window && Notification.permission !== 'granted' && (
+            <button className="btn" onClick={async () => {
+              const perm = await Notification.requestPermission();
+              c.showToast(perm === 'granted' ? '✓' : '✗');
+            }}><Icon name="bell" />{L.notifications}</button>)}
+        </div>
+        <label className="f">Owner {L.installment} reminder ({L.date}) — 7 / 15</label>
+        <select className="input" value={state.settings.reminderDays} onChange={e => update(s => { s.settings.reminderDays = Number(e.target.value); })}>
+          <option value={7}>7</option><option value={15}>15</option></select>
+      </div>
+      <div className="card mb"><h3><Icon name="lock" />PIN</h3>
+        <p className="small muted">{state.settings.pinHash ? 'PIN ✓ (hashed)' : L.pinSet}</p>
+        <div className="row wrap">
+          <input className="input num" style={{ maxWidth: 180 }} inputMode="numeric" maxLength={4} value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} placeholder="1234" />
+          <button className="btn btn-primary" disabled={pin.length !== 4} onClick={async () => { const h = await hashPin(pin); update(s => { s.settings.pinHash = h; }, 'pin-set', 'PIN set/changed'); setPin(''); c.showToast('✓ PIN'); }}>{L.save}</button>
+          {state.settings.pinHash && <button className="btn" onClick={() => c.setUnlocked(false)}>{L.lock}</button>}
+          {state.settings.pinHash && <button className="btn" onClick={() => update(s => { s.settings.pinHash = ''; }, 'pin-remove', 'PIN removed')}>{L.cancel} PIN</button>}
+        </div>
+      </div>
+      <div className="card mb"><h3><Icon name="user" />{L.role}: {c.role === 'owner' ? L.ownerRole : c.role === 'munshi' ? L.munshi : L.viewer}</h3>
+        <p className="small muted">{L.ownerRole} · {L.munshi}: + {L.addPayment} / {L.attendance} · {L.viewer}: {L.ledger}</p>
+        <div className="row wrap">
+          {(['owner', 'munshi', 'viewer'] as Role[]).map(r => (
+            <button key={r} className={'btn btn-sm' + (c.role === r ? ' btn-primary' : '')} onClick={async () => {
+              const pinHash = state.settings.rolePins[r] || (r === 'owner' ? state.settings.pinHash : '');
+              if (pinHash && r !== c.role) {
+                const entered = prompt((r === 'owner' ? L.ownerRole : r === 'munshi' ? L.munshi : L.viewer) + ' — ' + L.pinEnter) ?? '';
+                if (await hashPin(entered) !== pinHash) { c.showToast(L.wrongPin); return; }
+              }
+              update(() => {}, 'role-switch', `${c.role} → ${r}`);
+              c.setRole(r); c.showToast(r === 'owner' ? L.ownerRole : r === 'munshi' ? L.munshi : L.viewer);
+            }}>{r === 'owner' ? L.ownerRole : r === 'munshi' ? L.munshi : L.viewer}</button>))}
+        </div>
+        {c.role === 'owner' && <div className="row wrap mt">
+          <select className="input" style={{ maxWidth: 220 }} value={pinRole} onChange={e => setPinRole(e.target.value as Role)}>
+            <option value="owner">{L.ownerRole}</option><option value="munshi">{L.munshi}</option><option value="viewer">{L.viewer}</option>
+          </select>
+          <input className="input num" style={{ maxWidth: 160 }} inputMode="numeric" maxLength={4} value={rolePin}
+            onChange={e => setRolePin(e.target.value.replace(/\D/g, ''))} placeholder="PIN 1234" />
+          <button className="btn btn-primary" disabled={rolePin.length !== 4} onClick={async () => {
+            if (pinRole !== 'owner' && !state.settings.rolePins.owner && !state.settings.pinHash) {
+              c.showToast( L.ownerRole + ' PIN pehle lagayein / Set the owner PIN first'); return;
+            }
+            const h = await hashPin(rolePin);
+            update(s => { s.settings.rolePins[pinRole] = h; if (pinRole === 'owner') s.settings.pinHash = h; }, 'role-pin', pinRole);
+            setRolePin(''); c.showToast('✓ PIN ' + pinRole);
+          }}>{L.save} PIN</button>
+          <button className="btn" onClick={() => update(s => { s.settings.rolePins[pinRole] = ''; if (pinRole === 'owner') s.settings.pinHash = ''; }, 'role-pin', pinRole + ' PIN removed')}>{L.cancel} PIN</button>
+          <span className="small muted">{(['owner','munshi','viewer'] as Role[]).map(r => `${r}: ${state.settings.rolePins[r] ? 'PIN ✓' : '—'}`).join(' · ')}</span>
+        </div>}
+      </div>
+      <div className="card mb"><h3>{L.templates}</h3>
+        <div className="row wrap mb">
+          {(['owner', 'mistri', 'worker', 'supplier'] as TemplateKey[]).map(k => (
+            <button key={k} className={'btn btn-sm' + (tplKey === k ? ' btn-primary' : '')} onClick={() => setTplKey(k)}>{L[k]}</button>))}
+          {(['roman', 'ur', 'en'] as MsgLang[]).map(k => (
+            <button key={k} className={'btn btn-sm' + (tplLang === k ? ' btn-accent' : '')} onClick={() => setTplLang(k)}>{k === 'ur' ? 'اردو' : k === 'roman' ? 'Roman' : 'English'}</button>))}
+        </div>
+        <textarea className="input" rows={7} value={state.settings.templates[tplKey][tplLang]}
+          onChange={e => update(s => { s.settings.templates[tplKey][tplLang] = e.target.value; })} />
+        <p className="small muted num">{'{name} {amount} {date} {contract_total} {received} {remaining} {full_days} {half_days} {earned} {paid} {balance} {rate} {advance} {bought} {contractor_name}'}</p>
+      </div>
+      <div className="card mb"><h3>{L.backup} / {L.restore}</h3>
+        <div className="row wrap">
+          <button className="btn btn-primary" onClick={() => download('theke-daar-khata-backup.json', JSON.stringify(state, null, 2), 'application/json')}><Icon name="download" />JSON {L.backup}</button>
+          <label className="btn" style={{ display: 'inline-flex', alignItems: 'center' }}><Icon name="upload" />{L.restore}
+            <input type="file" accept="application/json" style={{ display: 'none' }} onChange={e => {
+              const f = e.target.files?.[0]; if (!f) return;
+              f.text().then(txt => { try { const parsed = JSON.parse(txt) as AppState; if (!parsed.workers || !parsed.projects) throw new Error('bad');
+                update(s => Object.assign(s, normalizeState(parsed)), 'restore', 'JSON backup restored'); c.showToast('✓ ' + L.restore); }
+                catch { c.showToast('✗ JSON'); } });
+            }} /></label>
+          <button className="btn" onClick={() => { if (confirm('Demo?')) { const d = demoState(); d.settings = state.settings; update(s => Object.assign(s, d), 'demo-seed', 'Demo data reloaded'); } }}>Demo data</button>
+          <button className="btn btn-danger" onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; update(s => Object.assign(s, e), 'clear', 'All data cleared'); c.setSiteId(''); } }}>{L.clearDemo}</button>
+        </div>
+        <h3 className="mt"><Icon name="database" />{L.autoBackup}</h3>
+        {backups.length ? backups.map(b => (
+          <div key={b.key} className="row wrap mb"><span className="grow num">{b.key.replace('auto-backup-', '')} · {b.at.slice(11, 16)}</span>
+            <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={async () => {
+              const restored = await loadAutoBackup(b.key);
+              if (restored && confirm(L.restore + ' ' + b.key + '?')) {
+                update(s => Object.assign(s, normalizeState(restored)), 'auto-backup-restore', b.key);
+                c.success('✓ ' + L.restore);
+              }
+            }}>{L.restore}</button></div>
+        )) : <p className="muted small">{L.empty}</p>}
+      </div>
+      <div className="card mb"><h3><Icon name="cloud" />Supabase / WhatsApp API</h3>
+        <p className="small">{sync.message} <span className="chip chip-amber">{L.pending}: {sync.pendingChanges}</span></p>
+        <label className="f">Supabase URL</label>
+        <input className="input num" value={state.settings.supabaseUrl} onChange={e => update(s => { s.settings.supabaseUrl = e.target.value; })} placeholder="https://xxxx.supabase.co" />
+        <label className="f">Supabase anon key</label>
+        <input className="input num" type="password" value={state.settings.supabaseAnonKey} onChange={e => update(s => { s.settings.supabaseAnonKey = e.target.value; })} />
+        <div className="row wrap mt">
+          <button className="btn btn-primary" disabled={syncBusy || c.role !== 'owner'} onClick={async () => {
+            setSyncBusy(true);
+            const res = await supabaseSync(state);
+            setSyncBusy(false);
+            if (res.ok && res.direction === 'pull' && res.state) {
+              const pulled = normalizeState(res.state);
+              update(s => { Object.assign(s, pulled); s.pendingChanges = 0; s.lastSyncAt = new Date().toISOString(); }, 'sync', 'Supabase pull');
+            } else if (res.ok) {
+              update(s => { s.pendingChanges = 0; s.lastSyncAt = new Date().toISOString(); }, 'sync', 'Supabase ' + (res.direction ?? ''));
+            }
+            c.showToast((res.ok ? '✓ ' : '✗ ') + res.message);
+          }}><Icon name="cloud" />{L.syncNow}</button>
+          {state.lastSyncAt && <span className="small muted num">{state.lastSyncAt.slice(0, 16).replace('T', ' ')}</span>}
+        </div>
+        <label className="f">{L.whatsappMode}</label>
+        <div className="row wrap">
+          <button className={'btn btn-sm' + (state.settings.whatsappMode === 'A' ? ' btn-primary' : '')}
+            onClick={() => update(s => { s.settings.whatsappMode = 'A'; }, 'settings')}>{L.modeA}</button>
+          <button className={'btn btn-sm' + (state.settings.whatsappMode === 'B' ? ' btn-accent' : '')}
+            onClick={() => update(s => { s.settings.whatsappMode = 'B'; }, 'settings')}>{L.modeB}</button>
+        </div>
+        <label className="f">WhatsApp Business Cloud API token</label>
+        <input className="input num" type="password" value={state.settings.whatsappApiToken} onChange={e => update(s => { s.settings.whatsappApiToken = e.target.value; }, 'settings')} />
+        <label className="f">WhatsApp phone-number-id</label>
+        <input className="input num" value={state.settings.whatsappPhoneNumberId} onChange={e => update(s => { s.settings.whatsappPhoneNumberId = e.target.value; }, 'settings')} />
+        <p className="small muted">Mode A (wa.me queue) default hai. Mode B sirf aapke apne Meta token + phone-number-id se chalta hai; token na ho to message nahi bheja jata aur jhooti "sent" report nahi banti. Koi unofficial WhatsApp automation istemal nahi hoti.</p>
+      </div>
+    </div>
+  );
+}

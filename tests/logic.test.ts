@@ -1,0 +1,157 @@
+import { describe, expect, it } from 'vitest';
+import { attendanceAmount, buildMessage, fmtRs, pkGroup, rateForDate, resolveAttendanceRate, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { demoState, emptyState } from '../src/lib/store';
+
+describe('attendance amounts (acceptance: mistri 1500)', () => {
+  it('Full = 1500, Half = 750, Absent = 0', () => {
+    expect(attendanceAmount('full', 1500)).toBe(1500);
+    expect(attendanceAmount('half', 1500)).toBe(750);
+    expect(attendanceAmount('absent', 1500)).toBe(0);
+  });
+  it('mazdoor 1000 half = 500; fractions 1/3 and 1/4', () => {
+    expect(attendanceAmount('half', 1000)).toBe(500);
+    expect(attendanceAmount('fraction', 1500, { fraction: 1 / 3 })).toBe(500);
+    expect(attendanceAmount('fraction', 1000, { fraction: 0.25 })).toBe(250);
+  });
+  it('overtime = rate + hours * (rate/8) by default, editable hour rate', () => {
+    expect(attendanceAmount('overtime', 1600, { overtimeHours: 2 })).toBe(2000);
+    expect(attendanceAmount('overtime', 1500, { overtimeHours: 2, overtimeHourRate: 300 })).toBe(2100);
+  });
+  it('whole-rupee rounding', () => {
+    expect(roundRs(499.5)).toBe(500);
+    expect(attendanceAmount('half', 999)).toBe(500);
+    expect(attendanceAmount('fraction', 1000, { fraction: 1 / 3 })).toBe(333);
+  });
+});
+
+describe('Pakistani grouping', () => {
+  it('1,50,000 style', () => {
+    expect(pkGroup(150000)).toBe('1,50,000');
+    expect(pkGroup(1500000)).toBe('15,00,000');
+    expect(pkGroup(1000)).toBe('1,000');
+    expect(pkGroup(500)).toBe('500');
+    expect(pkGroup(-150000)).toBe('-1,50,000');
+    expect(fmtRs(150000)).toBe('Rs 1,50,000');
+  });
+});
+
+describe('rate history', () => {
+  const hist = [
+    { id: '1', workerId: 'w', rate: 1500, effectiveFrom: '2026-01-01' },
+    { id: '2', workerId: 'w', rate: 1800, effectiveFrom: '2026-02-01' },
+  ];
+  it('rate in force on a date', () => {
+    expect(rateForDate(hist, 'w', '2026-01-15', 0)).toBe(1500);
+    expect(rateForDate(hist, 'w', '2026-02-01', 0)).toBe(1800);
+    expect(rateForDate(hist, 'w', '2026-03-10', 0)).toBe(1800);
+  });
+  it('changing rate from a chosen date does not change old attendance (stored rateUsed wins)', () => {
+    const worker = { id: 'w', dailyRate: 1800 } as never;
+    const old = { id: 'a', workerId: 'w', projectId: 'p', date: '2026-01-15', status: 'full', rateUsed: 1500, amount: 1500 } as never;
+    expect(resolveAttendanceRate(old, hist, worker, '2026-01-15')).toBe(1500);
+    expect(resolveAttendanceRate(undefined, hist, worker, '2026-01-15')).toBe(1500);
+    expect(resolveAttendanceRate(undefined, hist, worker, '2026-02-15')).toBe(1800);
+  });
+});
+
+describe('balances from records; void excluded; advance negative', () => {
+  it('demo seed: mistri earned/paid/balance', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    const led = workerLedger(s, mistri.id);
+    expect(led.earned).toBe(5 * 1500);
+    expect(led.paid).toBe(5000);
+    expect(led.balance).toBe(2500);
+    expect(led.fullDays).toBe(5);
+  });
+  it('half days and absent in demo seed', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    const led = workerLedger(s, bilal.id);
+    expect(led.halfDays).toBe(4); expect(led.absentDays).toBe(1); expect(led.earned).toBe(4 * 500);
+  });
+  it('void payment excluded from balance but record remains', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    s.workerPayments.push({ id: 'x', workerId: mistri.id, projectId: mistri.projectId, date: '2026-01-01', amount: 9999, type: 'weekly', note: '', voided: true });
+    expect(workerLedger(s, mistri.id).balance).toBe(2500);
+    expect(s.workerPayments.some(p => p.id === 'x' && p.voided)).toBe(true);
+  });
+  it('advance > earned gives negative balance', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    s.workerPayments.push({ id: 'y', workerId: ali.id, projectId: ali.projectId, date: '2026-01-01', amount: 10000, type: 'advance', note: '', voided: false });
+    const led = workerLedger(s, ali.id);
+    expect(led.balance).toBeLessThan(0);
+    expect(led.advance).toBe(12000);
+  });
+  it('project totals: variation increases contract, void owner payment excluded', () => {
+    const s = demoState(); const p = s.projects[0];
+    s.variations.push({ id: 'v', projectId: p.id, date: '2026-01-01', description: 'extra room', amount: 80000, voided: false });
+    s.ownerPayments.push({ id: 'z', projectId: p.id, ownerId: p.ownerId, date: '2026-01-01', amount: 50000, method: 'Cash', note: '', voided: true });
+    const tot = projectTotals(s, p);
+    expect(tot.contractTotal).toBe(1580000);
+    expect(tot.received).toBe(300000);
+    expect(tot.remaining).toBe(1280000);
+    expect(tot.material).toBe(85000);
+  });
+  it('contract worker earned = agreed total; supplier earned = bought', () => {
+    const s = emptyState();
+    s.workers.push({ id: 'cw', name: 'Contract Wala', phone: '', type: 'mistri', projectId: 'p', kind: 'contract', dailyRate: 0, contractTotal: 200000, lang: 'roman' });
+    s.workerPayments.push({ id: '1', workerId: 'cw', projectId: 'p', date: '2026-01-01', amount: 50000, type: 'payment', note: '', voided: false });
+    expect(workerLedger(s, 'cw').balance).toBe(150000);
+    s.workers.push({ id: 'sup', name: 'Store', phone: '', type: 'supplier', projectId: 'p', kind: 'daily', dailyRate: 0, lang: 'roman' });
+    s.expenses.push({ id: 'e', projectId: 'p', date: '2026-01-01', category: 'Cement', amount: 85000, supplierId: 'sup', note: '', voided: false });
+    expect(workerLedger(s, 'sup').earned).toBe(85000);
+  });
+});
+
+describe('WhatsApp message privacy (only own data)', () => {
+  it('owner message contains no worker name/rate; worker message contains no owner data', () => {
+    const s = demoState();
+    const owner = s.owners[0]; const mistri = s.workers.find(w => w.type === 'mistri')!;
+    const om = buildMessage(s, owner.id, '2026-01-01')!;
+    expect(om.text).toContain(owner.name);
+    expect(om.text).not.toContain('Rashid');
+    expect(om.text).not.toContain('Ali Mazdoor');
+    expect(om.text).toContain('Rs 15,00,000');
+    const wm = buildMessage(s, mistri.id, '2026-01-01')!;
+    expect(wm.text).toContain('Rashid');
+    expect(wm.text).not.toContain('Haji Sahib');
+    expect(wm.text).not.toContain('15,00,000');
+    expect(wm.text).toContain('Rs 7,500'); // earned
+    expect(wm.text).toContain('Rs 2,500'); // balance
+  });
+  it('per-person language picks the right template', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!; // lang ur
+    const m = buildMessage(s, bilal.id, '2026-01-01')!;
+    expect(m.lang).toBe('ur');
+    expect(m.text).toContain('روزانہ');
+  });
+  it('wa.me number normalization', () => {
+    expect(waNumber('0300-1234567')).toBe('923001234567');
+    expect(waNumber('+92 300 1234567')).toBe('923001234567');
+    expect(waNumber('')).toBe('');
+    expect(waLink('03001234567', 'a b')).toBe('https://wa.me/923001234567?text=a%20b');
+  });
+});
+
+import { attendanceDayTotal, escHtml, queueProgress } from '../src/lib/logic';
+describe('phase 1 audit fixes', () => {
+  it('day total counts default Full Day for workers without a saved record', () => {
+    const s = demoState();
+    // a date with no records: mistri 1500 + 2 mazdoor 1000 = 3500 (supplier excluded)
+    expect(attendanceDayTotal(s, '2099-01-01', s.projects[0].id)).toBe(3500);
+    const someDate = s.attendance[0].date;
+    const saved = s.attendance.filter(a => a.date === someDate).reduce((x, a) => x + a.amount, 0);
+    expect(attendanceDayTotal(s, someDate, s.projects[0].id)).toBe(saved);
+  });
+  it('queue progress: sent counts only sent, done counts finished', () => {
+    const q = [{ status: 'sent' }, { status: 'sent' }, { status: 'skipped' }, { status: 'pending' }];
+    expect(queueProgress(q)).toEqual({ total: 4, sent: 2, done: 3, pending: 1 });
+  });
+  it('escHtml neutralizes markup in printed slips', () => {
+    expect(escHtml('<b>"x"</b>')).toBe('&lt;b&gt;&quot;x&quot;&lt;/b&gt;');
+  });
+});

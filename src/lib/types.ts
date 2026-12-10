@@ -1,0 +1,53 @@
+export type Lang = 'ur' | 'en';
+export type Role = 'owner' | 'munshi' | 'viewer';
+export const EXPENSE_CATEGORIES = ['Cement','Steel','Sand','Bricks','Transport','Tea/Food','Other'] as const;
+export type MsgLang = 'ur' | 'roman' | 'en';
+export type WorkerType = 'mistri' | 'mazdoor' | 'helper' | 'supplier';
+export type AttStatus = 'full' | 'half' | 'absent' | 'overtime' | 'fraction';
+export interface Owner { id: string; name: string; phone: string; address: string; notes: string; lang: MsgLang }
+export interface Project { id: string; name: string; ownerId: string; contractAmount: number; startDate: string; status: 'active' | 'completed'; notes: string }
+export interface Worker {
+  id: string; name: string; phone: string; type: WorkerType; projectId: string;
+  kind: 'daily' | 'contract'; dailyRate: number; overtimeHourRate?: number;
+  contractTotal?: number; contractDesc?: string; cnic?: string; notes?: string; lang: MsgLang;
+}
+export interface RateHistory { id: string; workerId: string; rate: number; effectiveFrom: string }
+export interface Attendance {
+  id: string; workerId: string; projectId: string; date: string; status: AttStatus;
+  fraction?: number; overtimeHours?: number; overtimeHourRate?: number;
+  rateUsed: number; amount: number; note?: string;
+}
+export interface OwnerPayment { id: string; projectId: string; ownerId: string; date: string; amount: number; method: string; note: string; voided: boolean; photo?: string }
+export interface WorkerPayment { id: string; workerId: string; projectId: string; date: string; amount: number; type: 'advance' | 'weekly' | 'final' | 'payment'; note: string; voided: boolean }
+export interface Expense { id: string; projectId: string; date: string; category: string; amount: number; supplierId?: string; note: string; voided: boolean; photo?: string }
+export interface Variation { id: string; projectId: string; date: string; description: string; amount: number; voided: boolean }
+export interface Installment { id: string; projectId: string; label: string; amount: number; dueDate: string; paid: boolean }
+export interface MessageLog { id: string; personId: string; personName: string; phone: string; text: string; status: 'sent' | 'skipped' | 'copied' | 'sms' | 'failed' | 'scheduled'; at: string }
+export interface SitePhoto { id: string; projectId: string; date: string; caption: string; photo: string }
+export interface QuotationItem { description: string; qty: number; rate: number }
+export interface Quotation { id: string; date: string; clientName: string; clientPhone: string; siteName: string; items: QuotationItem[]; discount: number; notes: string; voided: boolean }
+export interface ScheduledMessage { id: string; personId: string; personName: string; phone: string; text: string; sendAt: string; status: 'scheduled' | 'done' | 'cancelled' }
+export interface AuditEntry { id: string; at: string; action: string; detail: string; oldValue?: string; newValue?: string }
+export interface Settlement { id: string; workerId: string; from: string; to: string; closedAt: string; unlocked: boolean }
+export type TemplateKey = 'owner' | 'mistri' | 'worker' | 'supplier';
+export interface AppState {
+  version: number; demo: boolean; pendingChanges: number;
+  profile: { businessName: string; phone: string; address: string; logo?: string };
+  updatedAt?: string; lastSyncAt?: string; lastBackupAt?: string;
+  ownerReminderLast?: Record<string, string>;
+  settings: {
+    lang: Lang; dark: boolean; pinHash: string; reminderDays: number;
+    whatsappApiToken: string; whatsappPhoneNumberId: string; whatsappMode: 'A' | 'B';
+    supabaseUrl: string; supabaseAnonKey: string;
+    largeText: boolean; highContrast: boolean;
+    rolePins: Record<Role, string>;
+    templates: Record<TemplateKey, Record<MsgLang, string>>;
+  };
+  owners: Owner[]; projects: Project[]; workers: Worker[]; rateHistory: RateHistory[];
+  attendance: Attendance[]; ownerPayments: OwnerPayment[]; workerPayments: WorkerPayment[];
+  expenses: Expense[]; variations: Variation[]; installments: Installment[];
+  messageLog: MessageLog[]; audit: AuditEntry[]; settlements: Settlement[];
+  sitePhotos: SitePhoto[]; quotations: Quotation[]; scheduledMessages: ScheduledMessage[];
+}
+export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+export const today = () => new Date().toISOString().slice(0, 10);
