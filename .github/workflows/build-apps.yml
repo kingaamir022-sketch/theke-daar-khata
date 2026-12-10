@@ -67,14 +67,37 @@ jobs:
           npx capacitor-assets generate --android
       - name: Sync web app into Android project
         run: npx cap sync android
-      - name: Build debug APK
+      # Release signing: the previous debug APK (debug key) kept hitting the
+      # phone's "unknown apps from this source" loop, so build a proper
+      # release-signed APK instead.
+      # NOTE: the keystore is generated fresh on EVERY run and never committed
+      # or uploaded, so the password below is only useful inside that one run.
+      # Consequence: every release APK has a DIFFERENT signing key, so a
+      # future update APK will NOT install over this one — the user must
+      # uninstall first, then install the new APK (data is lost unless they
+      # export a backup from Settings first).
+      - name: Generate release keystore (ephemeral, per-run)
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -alias thekedarkhata \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass theke-daar-khata-ci \
+            -keypass theke-daar-khata-ci \
+            -dname "CN=Theke Daar Khata, OU=Theke Daar Khata, O=Theke Daar Khata, C=PK"
+      - name: Build release-signed APK
         working-directory: android
-        run: ./gradlew assembleDebug
+        run: >
+          ./gradlew assembleRelease
+          -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/release.keystore
+          -Pandroid.injected.signing.store.password=theke-daar-khata-ci
+          -Pandroid.injected.signing.key.alias=thekedarkhata
+          -Pandroid.injected.signing.key.password=theke-daar-khata-ci
       - name: Rename APK
-        run: cp android/app/build/outputs/apk/debug/app-debug.apk Theke-Daar-Khata.apk
+        run: cp android/app/build/outputs/apk/release/app-release.apk Theke-Daar-Khata-Release.apk
       - name: Upload Android artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Theke-Daar-Khata-Android
-          path: Theke-Daar-Khata.apk
+          name: Theke-Daar-Khata-Android-Release
+          path: Theke-Daar-Khata-Release.apk
           if-no-files-found: error
