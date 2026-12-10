@@ -4,6 +4,17 @@ tsconfig.tsbuildinfo
 .env
 .env.*
 !.env.example
+# desktop app build output + old local electron attempt (main.cjs is tracked)
+release
+build/icon.png
+resources/icon.png
 desktop/node_modules
 desktop/release
-desktop/
+desktop/app
+desktop/icon.png
+desktop/package.json
+desktop/package-lock.json
+# Capacitor generated native project (CI runs `cap add android`)
+android
+*.apk
+desktop/main.js

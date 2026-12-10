@@ -8,21 +8,62 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "test": "vitest run",
-    "build:single": "npm run build && node scripts/make-single-file.mjs"
+    "build:single": "npm run build && node scripts/make-single-file.mjs",
+    "build:win": "npm run build && node scripts/make-icon.mjs && electron-builder --win --publish never",
+    "build:android": "npm run build && npx cap sync android"
   },
   "dependencies": {
+    "@capacitor/android": "^6.2.4",
+    "@capacitor/core": "^6.2.4",
     "dexie": "^4.0.8",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"
   },
   "devDependencies": {
+    "@capacitor/assets": "^3.0.5",
+    "@capacitor/cli": "^6.2.4",
+    "@tailwindcss/vite": "^4.0.0",
     "@types/react": "^18.3.3",
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.1",
+    "electron": "^31.7.7",
+    "electron-builder": "^24.13.3",
+    "sharp": "^0.33.5",
     "tailwindcss": "^4.0.0",
-    "@tailwindcss/vite": "^4.0.0",
     "typescript": "^5.5.3",
     "vite": "^5.4.0",
     "vitest": "^2.0.0"
+  },
+  "main": "desktop/main.cjs",
+  "author": "Muhammad Aamir",
+  "description": "Theke Daar Khata — contractor accounting, attendance and WhatsApp khata (offline)",
+  "build": {
+    "appId": "com.thekedarkhata.app",
+    "productName": "Theke Daar Khata",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**",
+      "desktop/main.cjs",
+      "package.json"
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "portable"
+      ],
+      "icon": "build/icon.png"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "artifactName": "Theke-Daar-Khata-Setup-${version}.exe"
+    },
+    "portable": {
+      "artifactName": "Theke-Daar-Khata-Portable-${version}.exe"
+    }
   }
 }
