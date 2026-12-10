@@ -175,13 +175,34 @@ describe('voided attendance (wrong mark removed, never hard-deleted)', () => {
     expect(workerLedger(s, mistri.id).attendanceCount).toBe(4);
     expect(projectTotals(s, s.projects[0]).labor).toBe(13000);
     expect(monthlyReport(s, month).labor).toBe(monthLaborBefore - 1500);
-    // Day total: a voided record falls back to the default Full Day (spec default), so it stays 3000 here
-    expect(attendanceDayTotal(s, date, s.projects[0].id)).toBe(3000);
+    // Day total: a voided (removed) record counts Rs 0, NOT default Full — 500 (Bilal half) + 1000 (Ali full) = 1500
+    expect(attendanceDayTotal(s, date, s.projects[0].id)).toBe(1500);
     // Undo (un-void) restores everything
     rec.voided = false;
     expect(workerLedger(s, mistri.id).earned).toBe(7500);
     expect(projectTotals(s, s.projects[0]).labor).toBe(14500);
     expect(monthlyReport(s, month).labor).toBe(monthLaborBefore);
+  });
+  it('voided Full 1500 drops out of the day total (2 workers Full 1500+1000, void one → 1000 only); no record still defaults to Full', () => {
+    const s = emptyState();
+    s.projects = [{ id: 'p', name: 'Site', ownerId: 'o', contractAmount: 0, startDate: '2026-01-01', status: 'active', notes: '' }];
+    s.workers = [
+      { id: 'w1', name: 'Mistri', phone: '', type: 'mistri', projectId: 'p', kind: 'daily', dailyRate: 1500, lang: 'roman' },
+      { id: 'w2', name: 'Mazdoor', phone: '', type: 'mazdoor', projectId: 'p', kind: 'daily', dailyRate: 1000, lang: 'roman' },
+    ];
+    const date = '2026-01-05';
+    s.attendance = [
+      { id: 'a1', workerId: 'w1', projectId: 'p', date, status: 'full', rateUsed: 1500, amount: 1500, voided: false },
+      { id: 'a2', workerId: 'w2', projectId: 'p', date, status: 'full', rateUsed: 1000, amount: 1000, voided: false },
+    ];
+    expect(attendanceDayTotal(s, date, 'p')).toBe(2500);
+    expect(workerLedger(s, 'w1').earned).toBe(1500);
+    // Void (remove) the mistri's Full day: day total and earned both drop it
+    s.attendance.find(a => a.id === 'a1')!.voided = true;
+    expect(attendanceDayTotal(s, date, 'p')).toBe(1000);
+    expect(workerLedger(s, 'w1').earned).toBe(0);
+    // A date with no records at all still defaults to Full for both: 1500 + 1000
+    expect(attendanceDayTotal(s, '2026-01-06', 'p')).toBe(2500);
   });
   it('voided Half day also excluded from earned', () => {
     const s = demoState();

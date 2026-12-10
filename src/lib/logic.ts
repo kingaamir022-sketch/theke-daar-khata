@@ -169,15 +169,17 @@ export function queueProgress(items: { status: string }[]) {
 }
 
 /**
- * Attendance day total. Default status is Full Day, so a worker with no saved
+ * Attendance day total. Default status is Full Day, so a worker with NO saved
  * record for the date still counts at full rate (user only changes exceptions).
+ * A VOIDED record (wrong mark removed) means "no attendance that day" = Rs 0,
+ * NOT a fallback to default Full.
  */
 export function attendanceDayTotal(state: AppState, date: string, projectId?: string): number {
   const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
   return sum(workers.map(w => {
     const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
-    if (rec && !rec.voided) return rec.amount;
-    // No valid record (never marked, or voided/removed) counts as default Full Day.
+    if (rec) return rec.voided ? 0 : rec.amount;
+    // No record at all counts as default Full Day.
     return attendanceAmount('full', rateForDate(state.rateHistory, w.id, date, w.dailyRate));
   }));
 }

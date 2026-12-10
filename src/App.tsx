@@ -417,10 +417,10 @@ function AttendanceView(c: Ctx) {
       <p className="small muted">{L.attendance}: {L.full} = {L.dailyRate} · {L.half} = {L.dailyRate} ÷ 2</p>
       {workers.map(w => {
         const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
-        const activeRec = rec && !rec.voided ? rec : undefined; // voided = removed, counts as no record (default Full Day)
-        const status: AttStatus = activeRec?.status ?? 'full'; // default Full Day
+        const activeRec = rec && !rec.voided ? rec : undefined; // voided = removed: Rs 0, NOT default Full Day
+        const status: AttStatus | undefined = activeRec?.status ?? (rec?.voided ? undefined : 'full'); // no record = default Full Day
         const rate = activeRec?.rateUsed ?? rateForDate(state.rateHistory, w.id, date, w.dailyRate);
-        const amount = activeRec?.amount ?? attendanceAmount('full', rate);
+        const amount = activeRec?.amount ?? (rec?.voided ? 0 : attendanceAmount('full', rate));
         const led = workerLedger(state, w.id);
         const locked = isLocked(state, w.id, date);
         return (
@@ -454,8 +454,8 @@ function AttendanceView(c: Ctx) {
                     onBlur={e => { const v = num(e.target.value); if (v) update(s2 => { s2.workers.find(x => x.id === w.id)!.overtimeHourRate = v; }, 'rate-change', `${w.name} overtime/hr`, fmtRs(w.overtimeHourRate ?? Math.round(rate / 8)), fmtRs(v)); }} />
                 </label>
               )}
-              <input className="input grow" placeholder={L.note} defaultValue={activeRec?.note ?? ''} disabled={c.role === 'viewer'}
-                onBlur={e => { if (e.target.value !== (activeRec?.note ?? '')) setStatus(w.id, status, { note: e.target.value }); }} />
+              <input className="input grow" placeholder={L.note} defaultValue={activeRec?.note ?? ''} disabled={c.role === 'viewer' || rec?.voided}
+                onBlur={e => { if (e.target.value !== (activeRec?.note ?? '')) setStatus(w.id, status ?? 'full', { note: e.target.value }); }} />
               {!activeRec && !rec?.voided && <button className="btn btn-sm btn-primary" onClick={() => setStatus(w.id, 'full')}>✓ {L.save}</button>}
               {activeRec && <button className="btn btn-sm" disabled={c.role === 'viewer' || locked} onClick={() => voidAttendance(w.id)}>✕ {L.removeAtt}</button>}
             </div>
