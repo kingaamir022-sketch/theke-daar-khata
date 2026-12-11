@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { attendanceAmount, buildLedgerRows, buildMessage, fmtRs, pkGroup, rateForDate, resolveAttendanceRate, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { applyAttendanceEdit, attendanceAmount, buildLedgerRows, buildMessage, fmtRs, pkGroup, rateForDate, removedItems, resolveAttendanceRate, weekdayName, weekdayOf, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
 import { demoState, emptyState } from '../src/lib/store';
 
 describe('attendance amounts (acceptance: mistri 1500)', () => {
@@ -261,5 +261,64 @@ describe('ledger table (Excel-style, buildLedgerRows)', () => {
     const t = buildLedgerRows(s, s.owners[0].id);
     expect(t.rows.length).toBe(1); expect(t.rows[0].kind).toBe('ownerPayment');
     expect(t.rows[0].earned).toBe(300000); expect(t.balance).toBe(300000);
+  });
+});
+
+describe('attendance edit (Update) + removed items', () => {
+  it('Full 1500 edited to Half = 750, rateUsed preserved, day total drops by 750', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    const rec = s.attendance.find(a => a.workerId === mistri.id)!;
+    expect(rec.status).toBe('full'); expect(rec.amount).toBe(1500);
+    const before = attendanceDayTotal(s, rec.date);
+    const edited = applyAttendanceEdit(rec, { status: 'half' });
+    expect(edited.status).toBe('half'); expect(edited.amount).toBe(750);
+    expect(edited.rateUsed).toBe(1500); // old date keeps its own rate
+    expect(edited.voided).toBe(false);
+    Object.assign(rec, edited);
+    expect(attendanceDayTotal(s, rec.date)).toBe(before - 750);
+    expect(workerLedger(s, mistri.id).earned).toBe(7500 - 750);
+  });
+  it('voided attendance + payment appear in removed list; restore brings totals back', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    const rec = s.attendance.find(a => a.workerId === mistri.id)!;
+    rec.voided = true;
+    s.workerPayments.find(p => p.workerId === mistri.id)!.voided = true;
+    const removed = removedItems(s);
+    expect(removed.some(r => r.collection === 'attendance' && r.id === rec.id)).toBe(true);
+    expect(removed.some(r => r.collection === 'workerPayments')).toBe(true);
+    expect(workerLedger(s, mistri.id).earned).toBe(7500 - 1500);
+    expect(workerLedger(s, mistri.id).paid).toBe(0);
+    // Restore both
+    rec.voided = false;
+    s.workerPayments.find(p => p.workerId === mistri.id)!.voided = false;
+    expect(removedItems(s).filter(r => r.person === mistri.name).length).toBe(0);
+    expect(workerLedger(s, mistri.id).earned).toBe(7500);
+    expect(workerLedger(s, mistri.id).balance).toBe(2500);
+  });
+  it('edit of a voided record revives it with the new status', () => {
+    const s = demoState();
+    const rec = s.attendance[0];
+    rec.voided = true;
+    const edited = applyAttendanceEdit(rec, { status: 'half' });
+    expect(edited.voided).toBe(false); expect(edited.status).toBe('half'); expect(edited.amount).toBe(750);
+  });
+});
+
+describe('weekday with date', () => {
+  it('2026-12-10 is Thursday (جمعرات), 2026-12-12 is Saturday (ہفتہ)', () => {
+    expect(weekdayOf('2026-12-10')).toBe(4);
+    expect(weekdayName('2026-12-10', 'en')).toBe('Thursday');
+    expect(weekdayName('2026-12-10', 'ur')).toBe('جمعرات');
+    expect(weekdayOf('2026-12-12')).toBe(6);
+    expect(weekdayName('2026-12-12', 'en')).toBe('Saturday');
+    expect(weekdayName('2026-12-12', 'ur')).toBe('ہفتہ');
+    expect(fmtDateWeek('2026-12-10', 'ur')).toBe('10 Dec · جمعرات');
+    expect(fmtDateWeek('2026-12-10', 'en')).toBe('10 Dec · Thursday');
+  });
+  it('all 7 weekdays map in order (Sun 2026-12-06 .. Sat 2026-12-12)', () => {
+    const days = ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'];
+    expect(days.map(d => weekdayName(d, 'en'))).toEqual(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']);
   });
 });

@@ -18,7 +18,7 @@ export function kindForAction(action?: string): ActionKind {
   if (!action) return 'settings';
   if (action === 'ui-pref') return 'ui-pref';
   if (action === 'role-switch') return 'role-switch';
-  if (action === 'attendance') return 'attendance';
+  if (action === 'attendance' || action === 'attendance-edit' || action === 'attendance-void' || action === 'attendance-void-undo') return 'attendance';
   if (action === 'message' || action === 'message-scheduled') return 'message';
   if (action === 'rate-change') return 'edit-rate';
   if (action === 'void' || action === 'quotation-void') return 'void';

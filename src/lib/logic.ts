@@ -123,6 +123,83 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
   return { rows, earned: led.earned, paid: led.paid, balance: led.balance, fullDays: led.fullDays, halfDays: led.halfDays, absentDays: led.absentDays, overtimeHours };
 }
 
+/**
+ * Pure attendance edit: change a wrongly-marked day (e.g. Full by mistake when
+ * the worker only did half a day). The stored rateUsed is PRESERVED, so an old
+ * date's amount is recalculated with that date's rate, never today's rate.
+ * Editing also revives a voided record (voided=false).
+ */
+export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string }): Attendance {
+  const amount = attendanceAmount(edit.status, rec.rateUsed, {
+    fraction: edit.fraction ?? rec.fraction,
+    overtimeHours: edit.overtimeHours ?? rec.overtimeHours ?? 1,
+    overtimeHourRate: edit.overtimeHourRate ?? rec.overtimeHourRate,
+  });
+  return {
+    ...rec,
+    status: edit.status,
+    fraction: edit.status === 'fraction' ? (edit.fraction ?? rec.fraction) : undefined,
+    overtimeHours: edit.status === 'overtime' ? (edit.overtimeHours ?? rec.overtimeHours ?? 1) : undefined,
+    overtimeHourRate: edit.status === 'overtime' ? (edit.overtimeHourRate ?? rec.overtimeHourRate) : rec.overtimeHourRate,
+    note: edit.note ?? rec.note,
+    amount,
+    voided: false,
+  };
+}
+
+export interface RemovedItem {
+  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations';
+  id: string; date: string; person: string; label: string; detail: string; amount: number; voidedAt?: string;
+}
+/** Everything ever voided (removed) — attendance, payments, expenses, variations, quotations. Never hard-deleted. */
+export function removedItems(state: AppState): RemovedItem[] {
+  const nameOf = (workerId?: string, ownerId?: string) =>
+    state.workers.find(w => w.id === workerId)?.name ?? state.owners.find(o => o.id === ownerId)?.name ?? '';
+  const voidedAt = (person: string, date: string) =>
+    state.audit.find(a => a.action.includes('void') && a.detail.includes(person) && a.detail.includes(date))?.at;
+  const items: RemovedItem[] = [];
+  for (const a of state.attendance.filter(x => x.voided)) {
+    const person = nameOf(a.workerId);
+    items.push({ collection: 'attendance', id: a.id, date: a.date, person, label: a.status, detail: a.note ?? '', amount: a.amount, voidedAt: voidedAt(person, a.date) });
+  }
+  for (const p of state.workerPayments.filter(x => x.voided)) {
+    const person = nameOf(p.workerId);
+    items.push({ collection: 'workerPayments', id: p.id, date: p.date, person, label: p.type, detail: p.note ?? '', amount: p.amount, voidedAt: voidedAt(person, p.date) });
+  }
+  for (const p of state.ownerPayments.filter(x => x.voided)) {
+    const person = nameOf(undefined, p.ownerId);
+    items.push({ collection: 'ownerPayments', id: p.id, date: p.date, person, label: p.method, detail: p.note ?? '', amount: p.amount, voidedAt: voidedAt(person, p.date) });
+  }
+  for (const e of state.expenses.filter(x => x.voided)) {
+    const person = nameOf(e.supplierId);
+    items.push({ collection: 'expenses', id: e.id, date: e.date, person, label: e.category, detail: e.note ?? '', amount: e.amount, voidedAt: voidedAt(person, e.date) });
+  }
+  for (const v of state.variations.filter(x => x.voided)) {
+    items.push({ collection: 'variations', id: v.id, date: v.date, person: '', label: v.description, detail: '', amount: v.amount, voidedAt: voidedAt('', v.date) });
+  }
+  for (const q of state.quotations.filter(x => x.voided)) {
+    items.push({ collection: 'quotations', id: q.id, date: q.date, person: q.clientName, label: q.siteName, detail: q.notes ?? '', amount: 0, voidedAt: voidedAt(q.clientName, q.date) });
+  }
+  return items.sort((a, b) => b.date.localeCompare(a.date));
+}
+
+/** Weekday for a YYYY-MM-DD date (parsed as UTC so the timezone never shifts the day). */
+export const WEEKDAYS_UR = ['اتوار', 'پیر', 'منگل', 'بدھ', 'جمعرات', 'جمعہ', 'ہفتہ'];
+export const WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+export const MONTHS_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+export function weekdayOf(date: string): number {
+  const [y, m, d] = date.split('-').map(Number);
+  return new Date(Date.UTC(y, (m || 1) - 1, d || 1)).getUTCDay();
+}
+export function weekdayName(date: string, lang: 'ur' | 'en'): string {
+  return lang === 'ur' ? WEEKDAYS_UR[weekdayOf(date)] : WEEKDAYS_EN[weekdayOf(date)];
+}
+/** Compact "date — weekday", e.g. "10 Dec · جمعرات" / "10 Dec · Thursday". */
+export function fmtDateWeek(date: string, lang: 'ur' | 'en'): string {
+  const [y, m, d] = date.split('-').map(Number);
+  return `${d} ${MONTHS_SHORT[(m || 1) - 1]} · ${weekdayName(date, lang)}`;
+}
+
 export function projectTotals(state: AppState, project: Project) {
   const variations = sum(state.variations.filter(v => v.projectId === project.id && !v.voided).map(v => v.amount));
   const contractTotal = project.contractAmount + variations;

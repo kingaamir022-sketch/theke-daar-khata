@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import type { AppState, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, WorkerType } from './lib/types';
+import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { uid, today } from './lib/types';
-import { attendanceAmount, attendanceDayTotal, buildLedgerRows, buildMessage, escHtml, fmtRs, hashPin, projectTotals, queueProgress, rateForDate, resolveAttendanceRate, sum, toCsv, waLink, waNumber, workerLedger } from './lib/logic';
+import { applyAttendanceEdit, attendanceAmount, attendanceDayTotal, buildLedgerRows, buildMessage, escHtml, fmtDateWeek, fmtRs, hashPin, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, sum, toCsv, waLink, waNumber, weekdayName, workerLedger } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -361,9 +361,111 @@ function isLocked(state: AppState, workerId: string, date: string) {
   return state.settlements.some(s => s.workerId === workerId && !s.unlocked && date >= s.from && date <= s.to);
 }
 
+/** Inline edit panel for one saved attendance record: fix a wrong mark in place
+ *  (e.g. Full by mistake when the worker only did half a day). Shows old vs new
+ *  before saving; rateUsed is preserved, so old dates keep their own rate. */
+function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendance; worker: Worker; onDone: () => void }) {
+  const { L, update } = c;
+  const [status, setStatus] = useState<AttStatus>(rec.status);
+  const [fraction, setFraction] = useState(rec.fraction ? String(rec.fraction) : '');
+  const [otHours, setOtHours] = useState(String(rec.overtimeHours ?? 1));
+  const [otRate, setOtRate] = useState(String(rec.overtimeHourRate ?? Math.round(rec.rateUsed / 8)));
+  const [note, setNote] = useState(rec.note ?? '');
+  const locked = isLocked(c.state, rec.workerId, rec.date);
+  const edited = applyAttendanceEdit(rec, {
+    status,
+    fraction: fraction ? Number(fraction) : undefined,
+    overtimeHours: Number(otHours) || 0,
+    overtimeHourRate: Number(otRate) || undefined,
+    note,
+  });
+  const oldLabel = `${L[rec.status]} ${fmtRs(rec.amount)}`;
+  const newLabel = `${L[status]} ${fmtRs(edited.amount)}`;
+  const badFraction = status === 'fraction' && !fraction;
+  return (
+    <div className="card mt" style={{ border: '2px solid #F59E0B' }}>
+      <h3><Icon name="edit" />{L.editPanel} — {worker.name} · <span className="num">{rec.date}</span></h3>
+      <p className="small"><b>{L.before}:</b> {oldLabel} &nbsp;→&nbsp; <b>{L.after}:</b> {newLabel}
+        <span className="muted"> · {L.dailyRate} {fmtRs(rec.rateUsed)}</span></p>
+      <div className="att-btns">
+        {([['full', L.full], ['half', '½ ' + L.half], ['absent', L.absent], ['overtime', L.overtime]] as [AttStatus, string][]).map(([st, label]) => (
+          <button key={st} className={'att-btn' + (status === st ? ' sel-' + st : '')} onClick={() => setStatus(st)}>{label}</button>
+        ))}
+      </div>
+      <div className="row wrap mt">
+        <select className="input" style={{ maxWidth: 170 }} value={status === 'fraction' ? fraction : ''}
+          onChange={e => { setFraction(e.target.value); if (e.target.value) setStatus('fraction'); }}>
+          <option value="">{L.fraction}…</option><option value="0.5">1/2</option><option value="0.3333">1/3</option><option value="0.25">1/4</option>
+        </select>
+        {status === 'overtime' && <>
+          <label className="small">{L.otHours}
+            <input className="input num" type="number" min="0" step="0.5" style={{ maxWidth: 110 }} value={otHours} onChange={e => setOtHours(e.target.value)} /></label>
+          <label className="small">Rs/hr
+            <input className="input num" type="number" min="0" style={{ maxWidth: 110 }} value={otRate} onChange={e => setOtRate(e.target.value)} /></label>
+        </>}
+        <input className="input grow" placeholder={L.note} value={note} onChange={e => setNote(e.target.value)} />
+      </div>
+      <div className="row wrap mt">
+        <button className="btn btn-primary" disabled={badFraction || c.role === 'viewer' || locked} onClick={() => {
+          const old = structuredClone(rec);
+          update(s => { Object.assign(s.attendance.find(a => a.id === rec.id)!, edited); }, 'attendance-edit', `${worker.name} — ${rec.date}`, oldLabel, newLabel);
+          c.showToast('✓ ' + L.save, () => update(s => { Object.assign(s.attendance.find(a => a.id === rec.id)!, old); }, 'attendance-edit-undo', `${worker.name} — ${rec.date}`));
+          onDone();
+        }}>✓ {L.save}</button>
+        <button className="btn" onClick={onDone}>{L.cancel}</button>
+        {locked && <span className="chip chip-red">{L.lockedPeriod}</span>}
+      </div>
+    </div>
+  );
+}
+
+/** "Hatayi gayi" — every voided (removed) item in one place, with Restore. Nothing is hard-deleted. */
+function RemovedView(c: Ctx) {
+  const { state, L, update } = c;
+  const items = removedItems(state);
+  const restore = (item: ReturnType<typeof removedItems>[number]) => {
+    const action = item.collection === 'attendance' ? 'attendance-void-undo' : 'void-undo';
+    const setVoid = (s: AppState, v: boolean) => {
+      if (item.collection === 'attendance') s.attendance.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'workerPayments') s.workerPayments.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'ownerPayments') s.ownerPayments.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'expenses') s.expenses.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'variations') s.variations.find(a => a.id === item.id)!.voided = v;
+      else s.quotations.find(a => a.id === item.id)!.voided = v;
+    };
+    update(s => setVoid(s, false), action, `${item.person} — ${item.date} — ${item.label}`);
+    c.showToast('✓ ' + L.restoreItem, () => update(s => setVoid(s, true), action + '-undo', `${item.person} — ${item.date}`));
+  };
+  return (
+    <div>
+      <h3>{L.removed} <span className="chip chip-amber">{items.length}</span></h3>
+      {!items.length && <div className="card muted">{L.removedEmpty}</div>}
+      {items.map(it => (
+        <div key={it.collection + it.id} className="card mb voided">
+          <div className="row wrap">
+            <div className="grow">
+              <b>{it.person || it.label}</b>
+              <div className="small muted num">{it.date} · {weekdayName(it.date, state.settings.lang)}</div>
+              <div className="small muted">{it.label}{it.detail ? ` — ${it.detail}` : ''}{it.amount ? ` · ${fmtRs(it.amount)}` : ''}</div>
+              {it.voidedAt && <div className="small muted num">{L.removedBy} {it.voidedAt.slice(0, 16).replace('T', ' ')}</div>}
+            </div>
+            <span className="chip chip-red">{L.void}</span>
+          </div>
+          <div className="row wrap mt">
+            <button className="btn btn-sm btn-primary" disabled={c.role === 'viewer' || (it.collection !== 'attendance' && c.role !== 'owner')} onClick={() => restore(it)}>↺ {L.restoreItem}</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function AttendanceView(c: Ctx) {
   const { state, L, update, site } = c;
   const [date, setDate] = useState(today());
+  const [editId, setEditId] = useState<string | null>(null);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const removedCount = removedItems(state).length;
   const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!site || w.projectId === site.id));
   const dayTotal = attendanceDayTotal(state, date, site?.id);
   const shift = (days: number) => { const d = new Date(date); d.setDate(d.getDate() + days); setDate(d.toISOString().slice(0, 10)); };
@@ -409,12 +511,15 @@ function AttendanceView(c: Ctx) {
         <input className="input num" type="date" style={{ maxWidth: 210 }} value={date} onChange={e => setDate(e.target.value)} />
         <button className="icon-btn" aria-label="next day" onClick={() => shift(1)}>›</button>
         <button className="btn btn-sm" onClick={() => setDate(today())}>{L.today}</button>
+        <span className="chip chip-blue">{fmtDateWeek(date, state.settings.lang)}</span>
       </div>
       <div className="row wrap mb">
         <button className="btn btn-primary" onClick={markAllFull}><Icon name="check" />{L.markAllFull}</button>
         <button className="btn" onClick={copyYesterday}><Icon name="copy" />{L.copyYesterday}</button>
+        <button className={'btn' + (showRemoved ? ' btn-accent' : '')} onClick={() => setShowRemoved(!showRemoved)}>{L.removed} <span className="chip chip-amber">{removedCount}</span></button>
       </div>
       <p className="small muted">{L.attendance}: {L.full} = {L.dailyRate} · {L.half} = {L.dailyRate} ÷ 2</p>
+      {showRemoved ? <RemovedView {...c} /> : <>
       {workers.map(w => {
         const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
         const activeRec = rec && !rec.voided ? rec : undefined; // voided = removed: Rs 0, NOT default Full Day
@@ -457,8 +562,10 @@ function AttendanceView(c: Ctx) {
               <input className="input grow" placeholder={L.note} defaultValue={activeRec?.note ?? ''} disabled={c.role === 'viewer' || rec?.voided}
                 onBlur={e => { if (e.target.value !== (activeRec?.note ?? '')) setStatus(w.id, status ?? 'full', { note: e.target.value }); }} />
               {!activeRec && !rec?.voided && <button className="btn btn-sm btn-primary" onClick={() => setStatus(w.id, 'full')}>✓ {L.save}</button>}
+              {rec && <button className="btn btn-sm" disabled={c.role === 'viewer' || locked} onClick={() => setEditId(rec.id)}>✎ {L.editAtt}</button>}
               {activeRec && <button className="btn btn-sm" disabled={c.role === 'viewer' || locked} onClick={() => voidAttendance(w.id)}>✕ {L.removeAtt}</button>}
             </div>
+            {editId && rec?.id === editId && <AttendanceEditPanel c={c} rec={rec} worker={w} onDone={() => setEditId(null)} />}
           </div>
         );
       })}
@@ -468,6 +575,7 @@ function AttendanceView(c: Ctx) {
         <b className="grow">{L.dayTotal}</b>
         <span className="big-num">{fmtRs(dayTotal)}</span>
       </div>
+      </>}
     </div>
   );
 }
@@ -537,7 +645,7 @@ function Money(c: Ctx) {
         <div className="mt">
           {state.ownerPayments.filter(p => p.projectId === site.id).map(p => (
             <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}>
-              <span className="grow num">{p.date} · {p.method} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
+              <span className="grow num">{p.date} · {weekdayName(p.date, state.settings.lang)} · {p.method} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
               {p.voided ? <span className="chip chip-red">{L.void}</span> :
                 <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('ownerPayments', p.id, `${owner?.name} ${fmtRs(p.amount)}`)}>{L.voidIt}</button>}
             </div>
@@ -575,7 +683,7 @@ function Money(c: Ctx) {
           {state.workerPayments.filter(p => p.projectId === site.id).slice(0, 15).map(p => {
             const w = state.workers.find(x => x.id === p.workerId);
             return <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}>
-              <span className="grow"><span className="num">{p.date}</span> · {w?.name} · {p.type} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
+              <span className="grow"><span className="num">{p.date} · {weekdayName(p.date, state.settings.lang)}</span> · {w?.name} · {p.type} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
               {p.voided ? <span className="chip chip-red">{L.void}</span> : <>
                 <button className="btn btn-sm" onClick={() => w && slip(w.name, p.amount, p.date, workerLedger(state, w.id).balance)}><Icon name="file" size={19} /></button>
                 <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('workerPayments', p.id, `${w?.name} ${fmtRs(p.amount)}`)}>{L.voidIt}</button></>}
@@ -603,7 +711,7 @@ function Money(c: Ctx) {
         <div className="mt">
           {state.expenses.filter(e => e.projectId === site.id).map(e => (
             <div key={e.id} className={'row wrap ' + (e.voided ? 'voided' : '')}>
-              <span className="grow"><span className="num">{e.date}</span> · {catLabel(e.category, state.settings.lang)} {e.note}{e.photo ? ' · ' + L.photo : ''}</span><b className="num">{fmtRs(e.amount)}</b>
+              <span className="grow"><span className="num">{e.date} · {weekdayName(e.date, state.settings.lang)}</span> · {catLabel(e.category, state.settings.lang)} {e.note}{e.photo ? ' · ' + L.photo : ''}</span><b className="num">{fmtRs(e.amount)}</b>
               {e.voided ? <span className="chip chip-red">{L.void}</span> :
                 <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('expenses', e.id, `${e.category} ${fmtRs(e.amount)}`)}>{L.voidIt}</button>}
             </div>
@@ -927,6 +1035,7 @@ function People(c: Ctx) {
 
 function Ledger(c: Ctx & { personId: string; back: () => void }) {
   const { state, L, update, personId } = c;
+  const [editId, setEditId] = useState<string | null>(null);
   const [newRate, setNewRate] = useState(''); const [rateFrom, setRateFrom] = useState(today());
   const [closeFrom, setCloseFrom] = useState(today().slice(0, 8) + '01'); const [closeTo, setCloseTo] = useState(today());
   const owner = state.owners.find(o => o.id === personId);
@@ -958,10 +1067,10 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
     let rows = '';
     if (w) {
       rows = state.attendance.filter(a => a.workerId === w.id).sort((a, b) => a.date.localeCompare(b.date))
-        .map(a => `<tr><td>${a.date}</td><td>${a.status}${a.voided ? ' (VOID)' : ''}</td><td>${fmtRs(a.rateUsed)}</td><td>${a.voided ? '—' : fmtRs(a.amount)}</td></tr>`).join('')
-        + state.workerPayments.filter(p => p.workerId === w.id).map(p => `<tr><td>${p.date}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
+        .map(a => `<tr><td>${a.date} · ${weekdayName(a.date, state.settings.lang)}</td><td>${a.status}${a.voided ? ' (VOID)' : ''}</td><td>${fmtRs(a.rateUsed)}</td><td>${a.voided ? '—' : fmtRs(a.amount)}</td></tr>`).join('')
+        + state.workerPayments.filter(p => p.workerId === w.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
     } else if (owner) {
-      rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
+      rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
     }
     printHtml(L.statement, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${escHtml(msg.name)} — ${L.statement}</h2>
       <table>${rows}</table><pre style="white-space:pre-wrap;font-family:inherit">${escHtml(msg.text)}</pre>`);
@@ -1057,17 +1166,22 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
           const removeFor = (r: (typeof t.rows)[number]) => {
             if (r.voided) return <span className="chip chip-red">{L.void}</span>;
             if (c.role === 'viewer') return <span className="muted small">—</span>;
-            if (r.kind === 'attendance') return <button className="btn btn-sm" onClick={() => voidAttendanceLedger(r.id, `${(owner ?? w)?.name} — ${r.date}`)}>✕ {L.colRemove}</button>;
+            if (r.kind === 'attendance') return <span className="row wrap">
+              <button className="btn btn-sm" onClick={() => setEditId(r.id)}>✎ {L.editAtt}</button>
+              <button className="btn btn-sm" onClick={() => voidAttendanceLedger(r.id, `${(owner ?? w)?.name} — ${r.date}`)}>✕ {L.colRemove}</button></span>;
             const coll = r.kind === 'ownerPayment' ? 'ownerPayments' : r.kind === 'expense' ? 'expenses' : 'workerPayments';
             return <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidPaymentLedger(coll, r.id, `${(owner ?? w)?.name} — ${r.date}`)}>✕ {L.colRemove}</button>;
           };
+          const editRec = editId ? state.attendance.find(a => a.id === editId) : undefined;
+          const editWorker = editRec ? state.workers.find(x => x.id === editRec.workerId) : undefined;
+          if (editRec && editWorker) return <AttendanceEditPanel c={c} rec={editRec} worker={editWorker} onDone={() => setEditId(null)} />;
           return t.rows.length ? (
             <div className="table-wrap"><table className="ledger-table"><thead><tr>
               <th>{L.date}</th><th>{L.colDetail}</th><th>{L.colRate}</th><th>{L.colEarned}</th><th>{L.colPaid}</th><th>{L.colBalance}</th><th>{L.colRemove}</th>
             </tr></thead><tbody>
               {[...t.rows].reverse().map(r => (
                 <tr key={r.id} className={r.voided ? 'voided' : ''}>
-                  <td className="num">{r.date}</td>
+                  <td className="num">{r.date}<div className="small muted">{weekdayName(r.date, state.settings.lang)}</div></td>
                   <td>{r.kind === 'attendance' ? <span className="chip">{L[r.label as 'full' | 'half' | 'absent' | 'overtime' | 'fraction']}</span> : <b>{r.label}</b>}
                     {r.detail && <div className="small muted">{r.detail}</div>}</td>
                   <td className="num">{r.rate != null ? fmtRs(r.rate) : '—'}</td>
@@ -1158,7 +1272,7 @@ function SendQueue(c: Ctx) {
         <div className="card mb"><h3><Icon name="calendar" />{L.scheduled}</h3>
           {state.scheduledMessages.filter(x => x.status === 'scheduled').map(x => (
             <div key={x.id} className="row wrap mb">
-              <span className="grow"><b>{x.personName}</b> · <span className="num">{x.sendAt.slice(0, 16).replace('T', ' ')}</span>
+              <span className="grow"><b>{x.personName}</b> · <span className="num">{x.sendAt.slice(0, 16).replace('T', ' ')} · {weekdayName(x.sendAt.slice(0, 10), state.settings.lang)}</span>
                 {x.sendAt <= new Date().toISOString() && <span className="chip chip-red"> {L.dueSoon}</span>}</span>
               <button className="btn btn-sm btn-primary" onClick={() => {
                 setQueue([{ personId: x.personId, name: x.personName, phone: x.phone, text: x.text, status: 'pending' }]);

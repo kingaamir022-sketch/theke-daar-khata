@@ -46,6 +46,8 @@ const ur = {
   logo: 'لوگو', month: 'مہینہ', net: 'خالص', category: 'قسم', sendApi: 'API سے بھیجیں',
   colDetail: 'کام / حاضری', colRate: 'ریٹ', colEarned: 'کمائی (+)', colPaid: 'ادائیگی (−)', colBalance: 'باقی (چلتا حساب)',
   colRemove: 'ہٹائیں', otHours: 'اوور ٹائم گھنٹے', ledgerCsv: 'Excel (CSV) ڈاؤن لوڈ',
+  editAtt: 'حاضری بدلیں (Update)', removed: 'ہٹائی گئی چیزیں', restoreItem: 'بحال کریں', before: 'پہلے', after: 'اب',
+  removedEmpty: 'کچھ ہٹایا نہیں گیا', removedBy: 'ہٹائی گئی', editPanel: 'حاضری درست کریں',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -94,5 +96,7 @@ const en: typeof ur = {
   logo: 'Logo', month: 'Month', net: 'Net', category: 'Category', sendApi: 'Send via API',
   colDetail: 'Work / Attendance', colRate: 'Rate', colEarned: 'Earned (+)', colPaid: 'Payment (−)', colBalance: 'Balance (running)',
   colRemove: 'Remove', otHours: 'Overtime hours', ledgerCsv: 'Excel (CSV) Download',
+  editAtt: 'Edit attendance (Update)', removed: 'Removed items', restoreItem: 'Restore', before: 'Before', after: 'Now',
+  removedEmpty: 'Nothing removed yet', removedBy: 'Removed', editPanel: 'Correct attendance',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);
