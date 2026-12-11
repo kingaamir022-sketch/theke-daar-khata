@@ -3,9 +3,15 @@ export type Role = 'owner' | 'munshi' | 'viewer';
 export const EXPENSE_CATEGORIES = ['Cement','Steel','Sand','Bricks','Transport','Tea/Food','Other'] as const;
 export type MsgLang = 'ur' | 'roman' | 'en';
 export type WorkerType = 'mistri' | 'mazdoor' | 'helper' | 'supplier';
-export type AttStatus = 'full' | 'half' | 'absent' | 'overtime' | 'fraction';
+export type AttStatus = 'full' | 'half' | 'absent' | 'overtime' | 'fraction' | 'leave' | 'holiday' | 'weeklyoff' | 'double';
 export interface Owner { id: string; name: string; phone: string; address: string; notes: string; lang: MsgLang }
-export interface Project { id: string; name: string; ownerId: string; contractAmount: number; startDate: string; status: 'active' | 'completed'; notes: string }
+export interface Project {
+  id: string; name: string; ownerId: string; contractAmount: number; startDate: string; status: 'active' | 'completed'; notes: string;
+  /** Retention withheld from owner progress payments, % (0 = OFF, default). Released on completion. */
+  retentionPct?: number; retentionReleased?: number;
+  /** BOQ budgets per site (0 = no budget set). */
+  budgetLabor?: number; budgetMaterial?: number; budgetOther?: number;
+}
 export interface Worker {
   id: string; name: string; phone: string; type: WorkerType; projectId: string;
   kind: 'daily' | 'contract'; dailyRate: number; overtimeHourRate?: number;
@@ -20,7 +26,22 @@ export interface Attendance {
   voided?: boolean;
 }
 export interface OwnerPayment { id: string; projectId: string; ownerId: string; date: string; amount: number; method: string; note: string; voided: boolean; photo?: string }
-export interface WorkerPayment { id: string; workerId: string; projectId: string; date: string; amount: number; type: 'advance' | 'weekly' | 'final' | 'payment'; note: string; voided: boolean }
+export interface WorkerPayment { id: string; workerId: string; projectId: string; date: string; amount: number; type: 'advance' | 'weekly' | 'final' | 'payment'; note: string; voided: boolean; payRunId?: string }
+/** Weekly Pay Run (Hafta): review → approve → pays. Approval locks those days (never paid twice). */
+export interface PayRunLine { workerId: string; earned: number; advanceRecovered: number; net: number; paymentId?: string }
+export interface PayRun {
+  id: string; projectId: string; from: string; to: string; weekStart: 'sat' | 'mon';
+  status: 'draft' | 'approved'; lines: PayRunLine[]; createdAt: string; approvedAt?: string;
+}
+/** Piece-rate / Naap work: measured quantity × unit rate adds to earned. */
+export interface NaapEntry { id: string; workerId: string; projectId: string; date: string; description: string; unit: string; qty: number; unitRate: number; amount: number; voided: boolean }
+/** Material stock per site: in = received, out = consumed. */
+export interface StockEntry { id: string; projectId: string; date: string; category: string; item: string; qty: number; unit: string; unitRate: number; direction: 'in' | 'out'; note: string; voided: boolean }
+/** Pay rules (world-best formula, all OFF/neutral by default — user chooses). */
+export interface PayRules {
+  weekStart: 'sat' | 'mon'; otMultiplier: number;
+  leavePaid: boolean; holidayPaid: boolean; weeklyOffPaid: boolean; lowStockQty: number;
+}
 export interface Expense { id: string; projectId: string; date: string; category: string; amount: number; supplierId?: string; note: string; voided: boolean; photo?: string }
 export interface Variation { id: string; projectId: string; date: string; description: string; amount: number; voided: boolean }
 export interface Installment { id: string; projectId: string; label: string; amount: number; dueDate: string; paid: boolean }
@@ -42,6 +63,7 @@ export interface AppState {
     whatsappApiToken: string; whatsappPhoneNumberId: string; whatsappMode: 'A' | 'B';
     supabaseUrl: string; supabaseAnonKey: string;
     largeText: boolean; highContrast: boolean;
+    payRules: PayRules;
     rolePins: Record<Role, string>;
     templates: Record<TemplateKey, Record<MsgLang, string>>;
   };
@@ -50,6 +72,7 @@ export interface AppState {
   expenses: Expense[]; variations: Variation[]; installments: Installment[];
   messageLog: MessageLog[]; audit: AuditEntry[]; settlements: Settlement[];
   sitePhotos: SitePhoto[]; quotations: Quotation[]; scheduledMessages: ScheduledMessage[];
+  payRuns: PayRun[]; naapEntries: NaapEntry[]; stockEntries: StockEntry[];
 }
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 export const today = () => new Date().toISOString().slice(0, 10);

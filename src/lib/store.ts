@@ -44,12 +44,14 @@ export function emptyState(): AppState {
       lang: 'ur', dark: false, pinHash: '', reminderDays: 7,
       whatsappApiToken: '', whatsappPhoneNumberId: '', whatsappMode: 'A',
       supabaseUrl: '', supabaseAnonKey: '', largeText: false, highContrast: false,
+      payRules: { weekStart: 'sat', otMultiplier: 1.5, leavePaid: false, holidayPaid: false, weeklyOffPaid: false, lowStockQty: 10 },
       rolePins: { owner: '', munshi: '', viewer: '' },
       templates: structuredClone(DEFAULT_TEMPLATES),
     },
     owners: [], projects: [], workers: [], rateHistory: [], attendance: [],
     ownerPayments: [], workerPayments: [], expenses: [], variations: [], installments: [],
     messageLog: [], audit: [], settlements: [], sitePhotos: [], quotations: [], scheduledMessages: [],
+    payRuns: [], naapEntries: [], stockEntries: [],
     ownerReminderLast: {},
   };
 }
@@ -97,10 +99,11 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   const s = { ...base, ...raw } as AppState;
   s.profile = { ...base.profile, ...(raw.profile ?? {}) };
   s.settings = { ...base.settings, ...(raw.settings ?? {}) } as AppState['settings'];
+  s.settings.payRules = { ...base.settings.payRules, ...(raw.settings?.payRules ?? {}) };
   s.settings.rolePins = { ...base.settings.rolePins, ...(raw.settings?.rolePins ?? {}) };
   if (!s.settings.rolePins.owner && s.settings.pinHash) s.settings.rolePins.owner = s.settings.pinHash;
   s.settings.templates = { ...structuredClone(DEFAULT_TEMPLATES), ...(raw.settings?.templates ?? {}) };
-  for (const k of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','messageLog','audit','settlements','sitePhotos','quotations','scheduledMessages'] as const) {
+  for (const k of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','messageLog','audit','settlements','sitePhotos','quotations','scheduledMessages','payRuns','naapEntries','stockEntries'] as const) {
     if (!Array.isArray(s[k])) (s as unknown as Record<string, unknown>)[k] = [];
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAttendanceEdit, attendanceAmount, buildLedgerRows, buildMessage, fmtRs, pkGroup, rateForDate, removedItems, resolveAttendanceRate, weekdayName, weekdayOf, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { ageingReport, applyAttendanceEdit, attendanceAmount, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
 import { demoState, emptyState } from '../src/lib/store';
 
 describe('attendance amounts (acceptance: mistri 1500)', () => {
@@ -320,5 +320,121 @@ describe('weekday with date', () => {
   it('all 7 weekdays map in order (Sun 2026-12-06 .. Sat 2026-12-12)', () => {
     const days = ['2026-12-06', '2026-12-07', '2026-12-08', '2026-12-09', '2026-12-10', '2026-12-11', '2026-12-12'];
     expect(days.map(d => weekdayName(d, 'en'))).toEqual(['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']);
+  });
+});
+
+describe('world-best formulas (Top 10)', () => {
+  it('OT multiplier: hourly = rate/8 × multiplier (1.5× default setting)', () => {
+    expect(otHourRate(1600, 1.5)).toBe(300);
+    expect(attendanceAmount('overtime', 1600, { overtimeHours: 2, otMultiplier: 1.5 })).toBe(1600 + 2 * 300);
+    expect(attendanceAmount('overtime', 1600, { overtimeHours: 2 })).toBe(2000); // no multiplier = 1× (backward compat)
+    expect(attendanceAmount('overtime', 1600, { overtimeHours: 2, otMultiplier: 2 })).toBe(2400);
+  });
+  it('attendance codes: Leave/Holiday/WeeklyOff unpaid by default, paid when setting ON; Double = 2× rate', () => {
+    expect(attendanceAmount('leave', 1500)).toBe(0);
+    expect(attendanceAmount('holiday', 1500)).toBe(0);
+    expect(attendanceAmount('weeklyoff', 1500)).toBe(0);
+    expect(attendanceAmount('leave', 1500, { leavePaid: true })).toBe(1500);
+    expect(attendanceAmount('holiday', 1500, { holidayPaid: true })).toBe(1500);
+    expect(attendanceAmount('weeklyoff', 1500, { weeklyOffPaid: true })).toBe(1500);
+    expect(attendanceAmount('double', 1500)).toBe(3000);
+  });
+  it('week range: Sat start = Sat–Fri; Mon start = Mon–Sun', () => {
+    expect(weekRange('2026-12-10', 'sat')).toEqual({ from: '2026-12-05', to: '2026-12-11' }); // Thu 10 Dec → Sat 5 – Fri 11
+    expect(weekRange('2026-12-10', 'mon')).toEqual({ from: '2026-12-07', to: '2026-12-13' });
+    expect(weekRange('2026-12-12', 'sat')).toEqual({ from: '2026-12-12', to: '2026-12-18' }); // Saturday itself
+  });
+  it('pay run: earned from attendance, advance recovered oldest-first capped at net, lock prevents double pay', () => {
+    const s = emptyState();
+    s.projects = [{ id: 'p', name: 'Site', ownerId: 'o', contractAmount: 0, startDate: '2026-01-01', status: 'active', notes: '' }];
+    s.workers = [{ id: 'w1', name: 'Mistri', phone: '', type: 'mistri', projectId: 'p', kind: 'daily', dailyRate: 1500, lang: 'roman' }];
+    s.attendance = [
+      { id: 'a1', workerId: 'w1', projectId: 'p', date: '2026-12-05', status: 'full', rateUsed: 1500, amount: 1500, voided: false },
+      { id: 'a2', workerId: 'w1', projectId: 'p', date: '2026-12-06', status: 'half', rateUsed: 1500, amount: 750, voided: false },
+      { id: 'a3', workerId: 'w1', projectId: 'p', date: '2026-12-07', status: 'full', rateUsed: 1500, amount: 1500, voided: true }, // voided: excluded
+    ];
+    s.workerPayments = [{ id: 'adv', workerId: 'w1', projectId: 'p', date: '2026-12-01', amount: 5000, type: 'advance', note: '', voided: false }];
+    const run = buildPayRun(s, 'p', '2026-12-05', '2026-12-11', 'sat');
+    expect(run.lines.length).toBe(1);
+    expect(run.lines[0].earned).toBe(2250); // 1500 + 750, voided day excluded
+    expect(run.lines[0].advanceRecovered).toBe(2250); // capped at net (advance 5000 > earned)
+    expect(run.lines[0].net).toBe(0); // never negative
+    expect(workerLedger(s, 'w1').advanceOpen).toBe(5000);
+    // Approve: simulate — recovered 2250, remaining advance 2750, days locked
+    s.payRuns.push({ id: 'r1', projectId: 'p', from: '2026-12-05', to: '2026-12-11', weekStart: 'sat', status: 'approved', lines: run.lines.map(l => ({ ...l, paymentId: 'pay1' })), createdAt: '2026-12-11', approvedAt: '2026-12-11' });
+    expect(workerLedger(s, 'w1').advanceOpen).toBe(2750);
+    expect(isPayRunLocked(s, 'w1', '2026-12-05')).toBe(true);
+    expect(isPayRunLocked(s, 'w1', '2026-12-12')).toBe(false);
+    const run2 = buildPayRun(s, 'p', '2026-12-05', '2026-12-11', 'sat');
+    expect(run2.lines.length).toBe(0); // locked days never paid twice
+  });
+  it('retention: 10% held on owner payments, 0% = OFF, released on completion', () => {
+    const s = demoState(); const p = s.projects[0];
+    expect(retentionFor(s, p).held).toBe(0); // default OFF
+    p.retentionPct = 10;
+    expect(retentionFor(s, p).held).toBe(30000); // 10% of 300,000 received
+    expect(retentionFor(s, p).payableNow).toBe(270000);
+    p.retentionReleased = 30000;
+    expect(retentionFor(s, p).held).toBe(0);
+  });
+  it('Naap: qty × unit rate adds to earned and shows in ledger', () => {
+    const s = demoState();
+    const mistri = s.workers.find(w => w.type === 'mistri')!;
+    s.naapEntries.push({ id: 'n1', workerId: mistri.id, projectId: mistri.projectId, date: '2026-01-02', description: 'Plaster', unit: 'sq ft', qty: 1200, unitRate: 45, amount: 54000, voided: false });
+    expect(workerLedger(s, mistri.id).earned).toBe(7500 + 54000);
+    expect(workerLedger(s, mistri.id).naapEarned).toBe(54000);
+    const t = buildLedgerRows(s, mistri.id);
+    expect(t.rows.some(r => r.kind === 'naap' && r.amount === 54000)).toBe(true);
+    s.naapEntries[0].voided = true;
+    expect(workerLedger(s, mistri.id).earned).toBe(7500); // voided Naap excluded, record stays
+  });
+  it('budget vs actual: 90% alert, variance math', () => {
+    const s = demoState(); const p = s.projects[0];
+    p.budgetLabor = 10000; p.budgetMaterial = 100000;
+    const b = budgetVsActual(s, p);
+    expect(b.labor.actual).toBe(14500); expect(b.labor.variance).toBe(4500);
+    expect(b.labor.pct).toBe(145); expect(b.labor.overrun).toBe(true);
+    expect(b.material.actual).toBe(85000); expect(b.material.overrun).toBe(false); // 85% < 90%
+    expect(b.hasBudget).toBe(true);
+    const s2 = demoState();
+    expect(budgetVsActual(s2, s2.projects[0]).hasBudget).toBe(false); // no budget set
+  });
+  it('ageing: oldest unpaid date → buckets 0–7 / 8–30 / 31–60 / 60+', () => {
+    const s = demoState(); // demo attendance is the last 5 days (Dec 2026), so check 10 days later
+    const rows = ageingReport(s, '2026-12-20');
+    const mistri = rows.find(r => r.name.includes('Rashid'))!;
+    expect(mistri.balance).toBe(2500);
+    expect(mistri.ageDays).toBeGreaterThan(7);
+    expect(mistri.bucket).toBe('8–30');
+    // Fresh balance (earned today, nothing old) lands in 0–7
+    const s2 = emptyState();
+    s2.projects = [{ id: 'p', name: 'Site', ownerId: 'o', contractAmount: 0, startDate: '2026-01-20', status: 'active', notes: '' }];
+    s2.workers = [{ id: 'w1', name: 'New', phone: '', type: 'mazdoor', projectId: 'p', kind: 'daily', dailyRate: 1000, lang: 'roman' }];
+    s2.attendance = [{ id: 'a1', workerId: 'w1', projectId: 'p', date: '2026-01-20', status: 'full', rateUsed: 1000, amount: 1000, voided: false }];
+    const r2 = ageingReport(s2, '2026-01-20');
+    expect(r2[0].bucket).toBe('0–7'); expect(r2[0].ageDays).toBe(0);
+  });
+  it('stock: in − out, value at entry rates, low-stock flag', () => {
+    const s = emptyState();
+    s.stockEntries = [
+      { id: 's1', projectId: 'p', date: '2026-01-01', category: 'Cement', item: 'Cement 50kg', qty: 100, unit: 'bags', unitRate: 1200, direction: 'in', note: '', voided: false },
+      { id: 's2', projectId: 'p', date: '2026-01-02', category: 'Cement', item: 'Cement 50kg', qty: 95, unit: 'bags', unitRate: 1200, direction: 'out', note: '', voided: false },
+    ];
+    const sum1 = stockSummary(s, 'p', 10);
+    expect(sum1.rows[0].qty).toBe(5);
+    expect(sum1.rows[0].value).toBe(5 * 1200);
+    expect(sum1.totalValue).toBe(6000);
+    expect(sum1.low.length).toBe(1); // 5 ≤ 10
+    s.stockEntries[1].voided = true;
+    expect(stockSummary(s, 'p', 10).rows[0].qty).toBe(100); // voided out excluded
+  });
+  it('muster roll codes: P/½/A/L/H/W/D', () => {
+    const s = demoState(); const p = s.projects[0];
+    const month = s.attendance[0].date.slice(0, 7);
+    const roll = musterRoll(s, p.id, month);
+    expect(roll.rows.length).toBe(3);
+    expect(roll.rows.flatMap(r => r.days.map(d => d.code)).filter(Boolean)).toContain('P');
+    expect(roll.rows.flatMap(r => r.days.map(d => d.code)).filter(Boolean)).toContain('½');
+    expect(roll.rows.flatMap(r => r.days.map(d => d.code)).filter(Boolean)).toContain('A');
   });
 });

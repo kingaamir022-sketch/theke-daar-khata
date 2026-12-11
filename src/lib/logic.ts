@@ -14,17 +14,25 @@ export function pkGroup(n: number): string {
 }
 export const fmtRs = (n: number) => 'Rs ' + pkGroup(n);
 
-/** Attendance amount. Full=rate, Half=rate/2, Absent=0, Fraction=rate*f, Overtime=rate + hours*hourRate (default rate/8). */
-export function attendanceAmount(status: AttStatus, rate: number, opts: { fraction?: number; overtimeHours?: number; overtimeHourRate?: number } = {}): number {
+/** OT hourly rate: daily rate ÷ 8 × multiplier (world norm 1.5×; explicit hour rate always wins). */
+export const otHourRate = (rate: number, multiplier = 1) => roundRs((rate / 8) * multiplier);
+
+/** Attendance amount. Full=rate, Half=rate/2, Absent=0, Fraction=rate*f, Overtime=rate + hours*hourRate,
+ *  Leave/Holiday/WeeklyOff = rate only if that day is paid (setting, default unpaid), Double = 2×rate. */
+export function attendanceAmount(status: AttStatus, rate: number, opts: { fraction?: number; overtimeHours?: number; overtimeHourRate?: number; otMultiplier?: number; leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean } = {}): number {
   switch (status) {
     case 'full': return roundRs(rate);
     case 'half': return roundRs(rate / 2);
     case 'absent': return 0;
     case 'fraction': return roundRs(rate * (opts.fraction ?? 0));
     case 'overtime': {
-      const hr = opts.overtimeHourRate ?? rate / 8;
+      const hr = opts.overtimeHourRate ?? otHourRate(rate, opts.otMultiplier ?? 1);
       return roundRs(rate + (opts.overtimeHours ?? 0) * hr);
     }
+    case 'leave': return opts.leavePaid ? roundRs(rate) : 0;
+    case 'holiday': return opts.holidayPaid ? roundRs(rate) : 0;
+    case 'weeklyoff': return opts.weeklyOffPaid ? roundRs(rate) : 0;
+    case 'double': return roundRs(rate * 2);
   }
 }
 
@@ -49,6 +57,12 @@ export function resolveAttendanceRate(existing: Attendance | undefined, history:
 
 export const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
+/** Advance already recovered through approved pay runs (oldest-first recovery). */
+export function advanceRecoveredTotal(state: AppState, workerId: string): number {
+  return sum((state.payRuns ?? []).filter(r => r.status === 'approved').flatMap(r => r.lines)
+    .filter(l => l.workerId === workerId).map(l => l.advanceRecovered));
+}
+
 /** Worker ledger, calculated from records only. Void payments excluded. */
 export function workerLedger(state: AppState, workerId: string) {
   const w = state.workers.find(x => x.id === workerId);
@@ -57,17 +71,24 @@ export function workerLedger(state: AppState, workerId: string) {
   const fullDays = atts.filter(a => a.status === 'full' || a.status === 'overtime').length;
   const halfDays = atts.filter(a => a.status === 'half').length;
   const absentDays = atts.filter(a => a.status === 'absent').length;
+  const leaveDays = atts.filter(a => a.status === 'leave').length;
+  const holidayDays = atts.filter(a => a.status === 'holiday').length;
+  const weeklyOffDays = atts.filter(a => a.status === 'weeklyoff').length;
+  const doubleDays = atts.filter(a => a.status === 'double').length;
+  const naapEarned = sum((state.naapEntries ?? []).filter(n => n.workerId === workerId && !n.voided).map(n => n.amount));
   let earned: number;
   if (w?.kind === 'contract') earned = w.contractTotal ?? 0;
   else if (w?.type === 'supplier') earned = sum(state.expenses.filter(e => e.supplierId === workerId && !e.voided).map(e => e.amount));
-  else earned = sum(atts.map(a => a.amount));
+  else earned = sum(atts.map(a => a.amount)) + naapEarned;
   const paid = sum(pays.map(p => p.amount));
   const advance = sum(pays.filter(p => p.type === 'advance').map(p => p.amount));
+  const advanceRecovered = advanceRecoveredTotal(state, workerId);
+  const advanceOpen = Math.max(0, advance - advanceRecovered); // still to recover
   const balance = earned - paid; // negative = advance given
-  return { earned, paid, advance, balance, fullDays, halfDays, absentDays, attendanceCount: atts.length };
+  return { earned, paid, advance, advanceRecovered, advanceOpen, balance, fullDays, halfDays, absentDays, leaveDays, holidayDays, weeklyOffDays, doubleDays, naapEarned, attendanceCount: atts.length };
 }
 
-export type LedgerRowKind = 'attendance' | 'payment' | 'expense' | 'ownerPayment';
+export type LedgerRowKind = 'attendance' | 'payment' | 'expense' | 'ownerPayment' | 'naap';
 export interface LedgerRow {
   id: string; kind: LedgerRowKind; date: string;
   /** Status key (attendance) or payment type / method / expense category. */
@@ -78,6 +99,7 @@ export interface LedgerRow {
 export interface LedgerTable {
   rows: LedgerRow[]; earned: number; paid: number; balance: number;
   fullDays: number; halfDays: number; absentDays: number; overtimeHours: number;
+  leaveDays: number; holidayDays: number; weeklyOffDays: number; doubleDays: number; naapEarned: number;
 }
 
 /**
@@ -95,10 +117,10 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
       const amt = p.voided ? 0 : p.amount; balance += amt;
       return { id: p.id, kind: 'ownerPayment' as const, date: p.date, label: p.method, detail: p.note ?? '', rate: null, amount: p.amount, earned: amt, paid: 0, balance, voided: p.voided };
     });
-    return { rows, earned: balance, paid: 0, balance, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0 };
+    return { rows, earned: balance, paid: 0, balance, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0, leaveDays: 0, holidayDays: 0, weeklyOffDays: 0, doubleDays: 0, naapEarned: 0 };
   }
   const w = state.workers.find(x => x.id === personId);
-  if (!w) return { rows: [], earned: 0, paid: 0, balance: 0, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0 };
+  if (!w) return { rows: [], earned: 0, paid: 0, balance: 0, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0, leaveDays: 0, holidayDays: 0, weeklyOffDays: 0, doubleDays: 0, naapEarned: 0 };
   const led = workerLedger(state, w.id);
   const overtimeHours = sum(state.attendance.filter(a => a.workerId === w.id && !a.voided && a.status === 'overtime').map(a => a.overtimeHours ?? 0));
   type Ev = { date: string; order: number; row: Omit<LedgerRow, 'balance'> };
@@ -111,6 +133,9 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
   for (const e of state.expenses.filter(e => e.supplierId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
     events.push({ date: e.date, order: 1, row: { id: e.id, kind: 'expense', date: e.date, label: e.category, detail: e.note ?? '', rate: null, amount: e.amount, earned: e.voided ? 0 : e.amount, paid: 0, voided: e.voided } });
   }
+  for (const n of (state.naapEntries ?? []).filter(n => n.workerId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
+    events.push({ date: n.date, order: 1, row: { id: n.id, kind: 'naap', date: n.date, label: 'Naap', detail: `${n.description} — ${n.qty} ${n.unit} × ${fmtRs(n.unitRate)}`, rate: n.unitRate, amount: n.amount, earned: n.voided ? 0 : n.amount, paid: 0, voided: n.voided } });
+  }
   for (const p of state.workerPayments.filter(p => p.workerId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
     events.push({ date: p.date, order: 2, row: { id: p.id, kind: 'payment', date: p.date, label: p.type, detail: p.note ?? '', rate: null, amount: p.amount, earned: 0, paid: p.voided ? 0 : p.amount, voided: p.voided } });
   }
@@ -120,7 +145,7 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
     balance += ev.row.earned - ev.row.paid;
     return { ...ev.row, balance };
   });
-  return { rows, earned: led.earned, paid: led.paid, balance: led.balance, fullDays: led.fullDays, halfDays: led.halfDays, absentDays: led.absentDays, overtimeHours };
+  return { rows, earned: led.earned, paid: led.paid, balance: led.balance, fullDays: led.fullDays, halfDays: led.halfDays, absentDays: led.absentDays, overtimeHours, leaveDays: led.leaveDays, holidayDays: led.holidayDays, weeklyOffDays: led.weeklyOffDays, doubleDays: led.doubleDays, naapEarned: led.naapEarned };
 }
 
 /**
@@ -129,11 +154,13 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
  * date's amount is recalculated with that date's rate, never today's rate.
  * Editing also revives a voided record (voided=false).
  */
-export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string }): Attendance {
+export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string; otMultiplier?: number; leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean }): Attendance {
   const amount = attendanceAmount(edit.status, rec.rateUsed, {
     fraction: edit.fraction ?? rec.fraction,
     overtimeHours: edit.overtimeHours ?? rec.overtimeHours ?? 1,
     overtimeHourRate: edit.overtimeHourRate ?? rec.overtimeHourRate,
+    otMultiplier: edit.otMultiplier,
+    leavePaid: edit.leavePaid, holidayPaid: edit.holidayPaid, weeklyOffPaid: edit.weeklyOffPaid,
   });
   return {
     ...rec,
@@ -148,7 +175,7 @@ export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; 
 }
 
 export interface RemovedItem {
-  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations';
+  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations' | 'naapEntries' | 'stockEntries';
   id: string; date: string; person: string; label: string; detail: string; amount: number; voidedAt?: string;
 }
 /** Everything ever voided (removed) — attendance, payments, expenses, variations, quotations. Never hard-deleted. */
@@ -180,6 +207,13 @@ export function removedItems(state: AppState): RemovedItem[] {
   for (const q of state.quotations.filter(x => x.voided)) {
     items.push({ collection: 'quotations', id: q.id, date: q.date, person: q.clientName, label: q.siteName, detail: q.notes ?? '', amount: 0, voidedAt: voidedAt(q.clientName, q.date) });
   }
+  for (const n of (state.naapEntries ?? []).filter(x => x.voided)) {
+    const person = nameOf(n.workerId);
+    items.push({ collection: 'naapEntries', id: n.id, date: n.date, person, label: 'Naap', detail: `${n.description} — ${n.qty} ${n.unit} × Rs ${n.unitRate}`, amount: n.amount, voidedAt: voidedAt(person, n.date) });
+  }
+  for (const e of (state.stockEntries ?? []).filter(x => x.voided)) {
+    items.push({ collection: 'stockEntries', id: e.id, date: e.date, person: '', label: e.item, detail: `${e.direction === 'in' ? 'In' : 'Out'} ${e.qty} ${e.unit}`, amount: e.qty * e.unitRate, voidedAt: voidedAt(e.item, e.date) });
+  }
   return items.sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -200,17 +234,39 @@ export function fmtDateWeek(date: string, lang: 'ur' | 'en'): string {
   return `${d} ${MONTHS_SHORT[(m || 1) - 1]} · ${weekdayName(date, lang)}`;
 }
 
+/** Retention on owner billing: held = payments × pct% − released (pct 0 = OFF, default). */
+export function retentionFor(state: AppState, project: Project) {
+  const pct = project.retentionPct ?? 0;
+  const gross = sum(state.ownerPayments.filter(p => p.projectId === project.id && !p.voided && p.method !== 'Retention release').map(p => p.amount));
+  const held = roundRs(gross * pct / 100) - (project.retentionReleased ?? 0);
+  return { pct, gross, held: Math.max(0, held), released: project.retentionReleased ?? 0, payableNow: gross - Math.max(0, held) };
+}
+
 export function projectTotals(state: AppState, project: Project) {
   const variations = sum(state.variations.filter(v => v.projectId === project.id && !v.voided).map(v => v.amount));
   const contractTotal = project.contractAmount + variations;
   const received = sum(state.ownerPayments.filter(p => p.projectId === project.id && !p.voided).map(p => p.amount));
   const remaining = contractTotal - received;
   const labor = sum(state.attendance.filter(a => a.projectId === project.id && !a.voided).map(a => a.amount))
+    + sum((state.naapEntries ?? []).filter(n => n.projectId === project.id && !n.voided).map(n => n.amount))
     + sum(state.workers.filter(w => w.projectId === project.id && w.kind === 'contract').map(w => w.contractTotal ?? 0));
   const material = sum(state.expenses.filter(e => e.projectId === project.id && !e.voided).map(e => e.amount));
   const profit = received - labor - material;
   const profitOnContract = contractTotal - labor - material;
-  return { variations, contractTotal, received, remaining, labor, material, profit, profitOnContract };
+  const retention = retentionFor(state, project);
+  return { variations, contractTotal, received, remaining, labor, material, profit, profitOnContract, retention };
+}
+
+/** Budget vs actual (BOQ): quotation/budget vs live actuals; alert at 90% of budget. */
+export function budgetVsActual(state: AppState, project: Project) {
+  const tot = projectTotals(state, project);
+  const budgetLabor = project.budgetLabor ?? 0, budgetMaterial = project.budgetMaterial ?? 0, budgetOther = project.budgetOther ?? 0;
+  const mk = (budget: number, actual: number) => ({ budget, actual, variance: actual - budget, pct: budget > 0 ? Math.round(actual / budget * 100) : 0, overrun: budget > 0 && actual >= budget * 0.9 });
+  const labor = mk(budgetLabor, tot.labor), material = mk(budgetMaterial, tot.material);
+  const other = mk(budgetOther, 0);
+  const totalBudget = budgetLabor + budgetMaterial + budgetOther;
+  const totalActual = tot.labor + tot.material;
+  return { labor, material, other, total: mk(totalBudget, totalActual), hasBudget: totalBudget > 0 };
 }
 
 /** Normalize a Pakistani number for wa.me: 0300-1234567 -> 923001234567 */
@@ -323,4 +379,111 @@ export const escHtml = (s: string) => String(s ?? '').replace(/[&<>"']/g, ch =>
 
 export function toCsv(rows: (string | number)[][]): string {
   return rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+}
+
+/* ================= World-best formulas (Top 10) ================= */
+
+/** Week (Hafta) range containing a date. weekStart 'sat' = Sat–Fri (Pakistani norm), 'mon' = Mon–Sun. */
+export function weekRange(date: string, weekStart: 'sat' | 'mon'): { from: string; to: string } {
+  const [y, m, d] = date.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  const dow = dt.getUTCDay(); // 0 Sun .. 6 Sat
+  const startDow = weekStart === 'sat' ? 6 : 1;
+  const back = (dow - startDow + 7) % 7;
+  const from = new Date(dt); from.setUTCDate(dt.getUTCDate() - back);
+  const to = new Date(from); to.setUTCDate(from.getUTCDate() + 6);
+  const fmt = (x: Date) => x.toISOString().slice(0, 10);
+  return { from: fmt(from), to: fmt(to) };
+}
+
+/** True when a worker's date is already paid by an APPROVED pay run (lock — never paid twice). */
+export function isPayRunLocked(state: AppState, workerId: string, date: string): boolean {
+  return (state.payRuns ?? []).some(r => r.status === 'approved' && date >= r.from && date <= r.to
+    && r.lines.some(l => l.workerId === workerId));
+}
+
+/**
+ * Weekly Pay Run (Hafta) draft: one line per daily worker — earned from
+ * attendance (rateUsed per day, voided excluded, already-paid days excluded),
+ * + Naap earned, advance recovered oldest-first capped at that run's net.
+ * Recovery never makes a run negative; remainder carries forward visibly.
+ */
+export function buildPayRun(state: AppState, projectId: string, from: string, to: string, weekStart: 'sat' | 'mon') {
+  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
+  const lines = workers.map(w => {
+    const atts = state.attendance.filter(a => a.workerId === w.id && !a.voided && a.date >= from && a.date <= to && !isPayRunLocked(state, w.id, a.date));
+    const attEarned = sum(atts.map(a => a.amount));
+    const naap = sum((state.naapEntries ?? []).filter(n => n.workerId === w.id && !n.voided && n.date >= from && n.date <= to).map(n => n.amount));
+    const earned = attEarned + naap;
+    const led = workerLedger(state, w.id);
+    const advanceRecovered = Math.min(led.advanceOpen, earned);
+    const net = Math.max(0, earned - advanceRecovered);
+    return { workerId: w.id, earned, advanceRecovered, net, days: atts.length };
+  }).filter(l => l.earned > 0 || l.advanceRecovered > 0);
+  return { from, to, weekStart, lines, totalEarned: sum(lines.map(l => l.earned)), totalRecovered: sum(lines.map(l => l.advanceRecovered)), totalNet: sum(lines.map(l => l.net)) };
+}
+
+/** Muster Roll codes: P / ½ / A / L / H / W / D (+ OT hours). */
+export function musterCode(status: AttStatus): string {
+  return { full: 'P', half: '½', absent: 'A', overtime: 'P', fraction: '½', leave: 'L', holiday: 'H', weeklyoff: 'W', double: 'D' }[status];
+}
+export function musterRoll(state: AppState, projectId: string, month: string) {
+  const [y, m] = month.split('-').map(Number);
+  const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
+  const rows = workers.map(w => {
+    const days: { code: string; ot: number }[] = [];
+    for (let d = 1; d <= daysInMonth; d++) {
+      const date = `${month}-${String(d).padStart(2, '0')}`;
+      const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
+      days.push(rec ? { code: musterCode(rec.status), ot: rec.status === 'overtime' ? (rec.overtimeHours ?? 0) : 0 } : { code: '', ot: 0 });
+    }
+    const led = workerLedger(state, w.id);
+    const earned = sum(state.attendance.filter(a => a.workerId === w.id && !a.voided && a.date.startsWith(month)).map(a => a.amount));
+    return { worker: w, days, earned, paid: sum(state.workerPayments.filter(p => p.workerId === w.id && !p.voided && p.date.startsWith(month)).map(p => p.amount)), balance: led.balance };
+  });
+  return { month, daysInMonth, rows };
+}
+
+/** Ageing: oldest unpaid date per person → age in days → bucket 0–7 / 8–30 / 31–60 / 60+. */
+export function ageingBucket(ageDays: number): string {
+  return ageDays <= 7 ? '0–7' : ageDays <= 30 ? '8–30' : ageDays <= 60 ? '31–60' : '60+';
+}
+export function ageingReport(state: AppState, todayStr: string) {
+  const out: { personId: string; name: string; kind: string; balance: number; oldestUnpaid: string; ageDays: number; bucket: string }[] = [];
+  for (const w of state.workers) {
+    const t = buildLedgerRows(state, w.id);
+    if (t.balance <= 0) continue;
+    // Oldest date where the running balance first went positive and never came back to 0.
+    let oldest = '';
+    for (const r of t.rows) {
+      if (r.balance > 0 && !r.voided) { oldest = r.date; break; }
+    }
+    if (!oldest) continue;
+    const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00').getTime() - new Date(oldest + 'T00:00:00').getTime()) / 86400000));
+    out.push({ personId: w.id, name: w.name, kind: w.type, balance: t.balance, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
+  }
+  for (const o of state.owners) {
+    const remaining = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
+    if (remaining <= 0) continue;
+    const oldest = state.projects.filter(p => p.ownerId === o.id).map(p => p.startDate).sort()[0] ?? todayStr;
+    const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00').getTime() - new Date(oldest + 'T00:00:00').getTime()) / 86400000));
+    out.push({ personId: o.id, name: o.name, kind: 'owner', balance: remaining, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
+  }
+  return out.sort((a, b) => b.ageDays - a.ageDays);
+}
+
+/** Material stock per site: in − out, value at entry rates; low-stock = qty ≤ threshold. */
+export function stockSummary(state: AppState, projectId: string, lowQty: number) {
+  const map = new Map<string, { item: string; category: string; unit: string; qty: number; value: number }>();
+  for (const e of (state.stockEntries ?? []).filter(x => x.projectId === projectId && !x.voided)) {
+    const key = `${e.category} — ${e.item}`;
+    const cur = map.get(key) ?? { item: e.item, category: e.category, unit: e.unit, qty: 0, value: 0 };
+    const signed = e.direction === 'in' ? e.qty : -e.qty;
+    cur.qty += signed;
+    cur.value += signed * e.unitRate;
+    map.set(key, cur);
+  }
+  const rows = [...map.values()].sort((a, b) => a.item.localeCompare(b.item));
+  return { rows, totalValue: sum(rows.map(r => r.value)), low: rows.filter(r => r.qty <= lowQty) };
 }

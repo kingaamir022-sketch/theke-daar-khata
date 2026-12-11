@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { uid, today } from './lib/types';
-import { applyAttendanceEdit, attendanceAmount, attendanceDayTotal, buildLedgerRows, buildMessage, escHtml, fmtDateWeek, fmtRs, hashPin, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, sum, toCsv, waLink, waNumber, weekdayName, workerLedger } from './lib/logic';
+import { ageingReport, applyAttendanceEdit, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, escHtml, fmtDateWeek, fmtRs, hashPin, isPayRunLocked, musterCode, musterRoll, otHourRate, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, waLink, waNumber, weekdayName, weekRange, workerLedger } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -358,7 +358,8 @@ function Home(c: Ctx) {
 }
 
 function isLocked(state: AppState, workerId: string, date: string) {
-  return state.settlements.some(s => s.workerId === workerId && !s.unlocked && date >= s.from && date <= s.to);
+  return state.settlements.some(s => s.workerId === workerId && !s.unlocked && date >= s.from && date <= s.to)
+    || isPayRunLocked(state, workerId, date);
 }
 
 /** Inline edit panel for one saved attendance record: fix a wrong mark in place
@@ -378,6 +379,10 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
     overtimeHours: Number(otHours) || 0,
     overtimeHourRate: Number(otRate) || undefined,
     note,
+    otMultiplier: c.state.settings.payRules.otMultiplier,
+    leavePaid: c.state.settings.payRules.leavePaid,
+    holidayPaid: c.state.settings.payRules.holidayPaid,
+    weeklyOffPaid: c.state.settings.payRules.weeklyOffPaid,
   });
   const oldLabel = `${L[rec.status]} ${fmtRs(rec.amount)}`;
   const newLabel = `${L[status]} ${fmtRs(edited.amount)}`;
@@ -389,6 +394,11 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
         <span className="muted"> · {L.dailyRate} {fmtRs(rec.rateUsed)}</span></p>
       <div className="att-btns">
         {([['full', L.full], ['half', '½ ' + L.half], ['absent', L.absent], ['overtime', L.overtime]] as [AttStatus, string][]).map(([st, label]) => (
+          <button key={st} className={'att-btn' + (status === st ? ' sel-' + st : '')} onClick={() => setStatus(st)}>{label}</button>
+        ))}
+      </div>
+      <div className="att-btns mt">
+        {([['leave', L.leave], ['holiday', L.holiday], ['weeklyoff', L.weeklyoff], ['double', L.double]] as [AttStatus, string][]).map(([st, label]) => (
           <button key={st} className={'att-btn' + (status === st ? ' sel-' + st : '')} onClick={() => setStatus(st)}>{label}</button>
         ))}
       </div>
@@ -431,6 +441,8 @@ function RemovedView(c: Ctx) {
       else if (item.collection === 'ownerPayments') s.ownerPayments.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'expenses') s.expenses.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'variations') s.variations.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'naapEntries') s.naapEntries.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'stockEntries') s.stockEntries.find(a => a.id === item.id)!.voided = v;
       else s.quotations.find(a => a.id === item.id)!.voided = v;
     };
     update(s => setVoid(s, false), action, `${item.person} — ${item.date} — ${item.label}`);
@@ -476,8 +488,9 @@ function AttendanceView(c: Ctx) {
     update(s => {
       const existing = s.attendance.find(a => a.workerId === workerId && a.date === date);
       const rate = resolveAttendanceRate(existing, s.rateHistory, w, date);
-      const otRate = w.overtimeHourRate ?? Math.round(rate / 8);
-      const amount = attendanceAmount(status, rate, { fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours ?? 1, overtimeHourRate: otRate });
+      const pr = s.settings.payRules;
+      const otRate = w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier);
+      const amount = attendanceAmount(status, rate, { fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours ?? 1, overtimeHourRate: otRate, otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid });
       const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note, voided: false };
       if (existing) Object.assign(existing, rec); else s.attendance.push(rec);
     }, 'attendance', `${w.name} — ${date} — ${status}`);
@@ -502,6 +515,10 @@ function AttendanceView(c: Ctx) {
   const btns: { st: AttStatus; label: string }[] = [
     { st: 'full', label: L.full }, { st: 'half', label: '½ ' + L.half },
     { st: 'absent', label: L.absent }, { st: 'overtime', label: L.overtime },
+  ];
+  const btns2: { st: AttStatus; label: string }[] = [
+    { st: 'leave', label: L.leave }, { st: 'holiday', label: L.holiday },
+    { st: 'weeklyoff', label: L.weeklyoff }, { st: 'double', label: L.double },
   ];
   return (
     <div>
@@ -544,6 +561,14 @@ function AttendanceView(c: Ctx) {
                 <button key={b.st} disabled={c.role === 'viewer'} className={'att-btn' + (status === b.st ? ' sel-' + b.st : '')} onClick={() => setStatus(w.id, b.st)}>{b.label}</button>
               ))}
             </div>
+            <div className="att-btns mt">
+              {btns2.map(b => (
+                <button key={b.st} disabled={c.role === 'viewer'} className={'att-btn' + (status === b.st ? ' sel-' + b.st : '')} onClick={() => setStatus(w.id, b.st)}>{b.label}</button>
+              ))}
+            </div>
+            {activeRec && ['leave', 'holiday', 'weeklyoff', 'double'].includes(activeRec.status) && (
+              <p className="small mt">{L[activeRec.status]} — {fmtRs(activeRec.amount)} {activeRec.status === 'double' ? '· 2× ' + L.dailyRate : ''}</p>
+            )}
             <div className="row wrap mt">
               <select className="input" disabled={c.role === 'viewer'} style={{ maxWidth: 170 }} value={status === 'fraction' ? String(activeRec?.fraction ?? '') : ''}
                 onChange={e => e.target.value && setStatus(w.id, 'fraction', { fraction: Number(e.target.value) })}>
@@ -553,10 +578,10 @@ function AttendanceView(c: Ctx) {
                 <label className="small">{L.overtime} (hours)
                   <input className="input num" type="number" min="0" step="0.5" style={{ maxWidth: 110 }} value={activeRec?.overtimeHours ?? 1}
                     onChange={e => setStatus(w.id, 'overtime', { overtimeHours: Number(e.target.value) || 0 })} />
-                  <span className="muted num"> {fmtRs(activeRec?.overtimeHourRate ?? w.overtimeHourRate ?? Math.round(rate / 8))}/hr</span>
+                  <span className="muted num"> {fmtRs(activeRec?.overtimeHourRate ?? w.overtimeHourRate ?? otHourRate(rate, state.settings.payRules.otMultiplier))}/hr</span>
                   <input className="input num" type="number" min="0" aria-label="overtime hour rate" style={{ maxWidth: 110 }}
-                    defaultValue={w.overtimeHourRate ?? Math.round(rate / 8)} disabled={c.role !== 'owner'}
-                    onBlur={e => { const v = num(e.target.value); if (v) update(s2 => { s2.workers.find(x => x.id === w.id)!.overtimeHourRate = v; }, 'rate-change', `${w.name} overtime/hr`, fmtRs(w.overtimeHourRate ?? Math.round(rate / 8)), fmtRs(v)); }} />
+                    defaultValue={w.overtimeHourRate ?? otHourRate(rate, state.settings.payRules.otMultiplier)} disabled={c.role !== 'owner'}
+                    onBlur={e => { const v = num(e.target.value); if (v) update(s2 => { s2.workers.find(x => x.id === w.id)!.overtimeHourRate = v; }, 'rate-change', `${w.name} overtime/hr`, fmtRs(w.overtimeHourRate ?? otHourRate(rate, state.settings.payRules.otMultiplier)), fmtRs(v)); }} />
                 </label>
               )}
               <input className="input grow" placeholder={L.note} defaultValue={activeRec?.note ?? ''} disabled={c.role === 'viewer' || rec?.voided}
@@ -576,6 +601,51 @@ function AttendanceView(c: Ctx) {
         <span className="big-num">{fmtRs(dayTotal)}</span>
       </div>
       </>}
+    </div>
+  );
+}
+
+/** Piece-rate / Naap work: measured qty × unit rate adds to earned (ledger shows Naap rows). */
+function NaapForm(c: Ctx) {
+  const { state, L, update, site } = c;
+  const [workerId, setWorkerId] = useState(''); const [desc, setDesc] = useState('');
+  const [unit, setUnit] = useState('sq ft'); const [qty, setQty] = useState(''); const [rate, setRate] = useState('');
+  const [date, setDate] = useState(today());
+  if (!site) return null;
+  const rows = (state.naapEntries ?? []).filter(n => n.projectId === site.id);
+  return (
+    <div className="card mb"><h3><Icon name="box" />{L.naap}</h3>
+      <p className="small muted">sq ft × Rs — {L.earned} {L.naap}</p>
+      <div className="grid2">
+        <div><label className="f">{L.worker}</label><select className="input" value={workerId} onChange={e => setWorkerId(e.target.value)}>
+          <option value="">—</option>{state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+        <div><label className="f">{L.workDesc}</label><input className="input" value={desc} onChange={e => setDesc(e.target.value)} placeholder="Plaster / پلستر" /></div>
+        <div><label className="f">{L.unit}</label><select className="input" value={unit} onChange={e => setUnit(e.target.value)}>
+          {['sq ft', 'bricks', 'bags', 'kanal', 'ft', 'day'].map(u => <option key={u}>{u}</option>)}</select></div>
+        <div><label className="f">{L.qtyShort}</label><input className="input num" inputMode="decimal" value={qty} onChange={e => setQty(e.target.value)} /></div>
+        <div><label className="f">{L.unitRate}</label><input className="input num" inputMode="numeric" value={rate} onChange={e => setRate(e.target.value)} /></div>
+        <div><label className="f">{L.date}</label><input className="input num" type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+      </div>
+      <p className="mt">{L.total}: <b className="num">{fmtRs(Math.round((Number(qty) || 0) * num(rate)))}</b></p>
+      <button className="btn btn-primary" disabled={!workerId || !desc || !(Number(qty) > 0) || !num(rate) || c.role === 'viewer'} onClick={() => {
+        const w = state.workers.find(x => x.id === workerId)!;
+        const amt = Math.round((Number(qty) || 0) * num(rate));
+        update(s => s.naapEntries.push({ id: uid(), workerId, projectId: site.id, date, description: desc, unit, qty: Number(qty), unitRate: num(rate), amount: amt, voided: false }),
+          'naap', `${w.name} — ${desc} ${qty} ${unit} × ${fmtRs(num(rate))} = ${fmtRs(amt)}`);
+        setDesc(''); setQty(''); setRate(''); c.success('✓ ' + L.save);
+      }}>✓ {L.save}</button>
+      <div className="mt">
+        {rows.map(n => { const w = state.workers.find(x => x.id === n.workerId); return (
+          <div key={n.id} className={'row wrap ' + (n.voided ? 'voided' : '')}>
+            <span className="grow"><span className="num">{n.date} · {weekdayName(n.date, state.settings.lang)}</span> · {w?.name} · {n.description} — {n.qty} {n.unit} × {fmtRs(n.unitRate)}</span>
+            <b className="num">{fmtRs(n.amount)}</b>
+            {n.voided ? <span className="chip chip-red">{L.void}</span> :
+              <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => {
+                update(s => { s.naapEntries.find(x => x.id === n.id)!.voided = true; }, 'void', `${w?.name} Naap ${fmtRs(n.amount)}`);
+                c.showToast('✓ ' + L.void, () => update(s => { s.naapEntries.find(x => x.id === n.id)!.voided = false; }, 'void-undo', `${w?.name} Naap`));
+              }}>{L.voidIt}</button>}
+          </div>); })}
+      </div>
     </div>
   );
 }
@@ -626,6 +696,9 @@ function Money(c: Ctx) {
           <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(tot.material)}</b></div>
           <div><div className="muted small">{L.profit}</div><b className={'num ' + (tot.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(tot.profit)}</b></div>
         </div>
+        {(tot.retention.pct > 0 || tot.retention.held > 0 || tot.retention.released > 0) && (
+          <p className="small mt">{L.retention}: <b className="num">{fmtRs(tot.retention.held)}</b> ({tot.retention.pct}% · {L.receivedAmt} {fmtRs(tot.retention.gross)}) · {L.releaseRetention}: <b className="num">{fmtRs(tot.retention.released)}</b></p>
+        )}
       </div>
 
       <div className="card mb"><h3><Icon name="arrowDown" />{L.gotMoney} — {owner?.name}</h3>
@@ -691,6 +764,8 @@ function Money(c: Ctx) {
           })}
         </div>
       </div>
+
+      <NaapForm {...c} />
 
       <div className="card mb"><h3><Icon name="box" />{L.addExpense}</h3>
         <div className="grid2">
@@ -1343,6 +1418,216 @@ function SendQueue(c: Ctx) {
   );
 }
 
+/* ================= World-best (Top 10) sections ================= */
+
+/** Weekly Pay Run (Hafta): review → approve → pays + locks those days. */
+function PayRunView(c: Ctx) {
+  const { state, L, update, site } = c;
+  const pr = state.settings.payRules;
+  const [anchor, setAnchor] = useState(today());
+  const range = weekRange(anchor, pr.weekStart);
+  const draft = useMemo(() => site ? buildPayRun(state, site.id, range.from, range.to, pr.weekStart) : null, [state, site, range.from, range.to, pr.weekStart]);
+  const alreadyApproved = site ? state.payRuns.some(r => r.projectId === site.id && r.from === range.from && r.to === range.to && r.status === 'approved') : false;
+  if (!site || !draft) return null;
+  const slip = (line: { workerId: string; earned: number; advanceRecovered: number; net: number }) => {
+    const w = state.workers.find(x => x.id === line.workerId)!;
+    printHtml(L.wageSlip, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${L.wageSlip} — ${escHtml(w.name)}</h2>
+      <table><tr><td>${L.date}</td><td>${range.from} → ${range.to} (${weekdayName(range.from, state.settings.lang)} – ${weekdayName(range.to, state.settings.lang)})</td></tr>
+      <tr><td>${L.earned}</td><td class="big">${fmtRs(line.earned)}</td></tr>
+      <tr><td>${L.advanceRecovered}</td><td>-${fmtRs(line.advanceRecovered)}</td></tr>
+      <tr><td><b>${L.net}</b></td><td class="big">${fmtRs(line.net)}</td></tr></table>
+      <p style="margin-top:48px">___________________<br>${L.signature} — ${escHtml(w.name)}</p>`);
+  };
+  return (
+    <div className="card mb"><h3><Icon name="wallet" />{L.payRun}</h3>
+      <div className="row wrap">
+        <input className="input num" type="date" style={{ maxWidth: 200 }} value={anchor} onChange={e => setAnchor(e.target.value)} />
+        <span className="chip chip-blue num">{range.from} → {range.to}</span>
+        <span className="chip">{pr.weekStart === 'sat' ? L.weekSat : L.weekMon}</span>
+        {alreadyApproved && <span className="chip chip-green">✓ {L.payRunApproved} · {L.locked}</span>}
+      </div>
+      {draft.lines.length ? (
+        <div className="table-wrap mt"><table className="ledger-table"><thead><tr>
+          <th>{L.name}</th><th>{L.earned}</th><th>{L.advanceRecovered}</th><th>{L.net}</th><th>{L.wageSlip}</th>
+        </tr></thead><tbody>
+          {draft.lines.map(l => { const w = state.workers.find(x => x.id === l.workerId)!; return (
+            <tr key={l.workerId}><td>{w.name}<div className="small muted">{l.days} {L.attendance} · {L.advanceOpen}: {fmtRs(workerLedger(state, w.id).advanceOpen)}</div></td>
+              <td className="num">{fmtRs(l.earned)}</td><td className="num">-{fmtRs(l.advanceRecovered)}</td>
+              <td className="num"><b>{fmtRs(l.net)}</b></td>
+              <td><button className="btn btn-sm" onClick={() => slip(l)}><Icon name="file" size={19} />{L.wageSlip}</button></td></tr>); })}
+          <tr><td><b>{L.total}</b></td><td className="num"><b>{fmtRs(draft.totalEarned)}</b></td>
+            <td className="num"><b>-{fmtRs(draft.totalRecovered)}</b></td><td className="num"><b>{fmtRs(draft.totalNet)}</b></td><td /></tr>
+        </tbody></table></div>
+      ) : <p className="muted mt">{alreadyApproved ? L.payRunApproved + ' ✓' : L.empty}</p>}
+      <div className="row wrap mt">
+        <button className="btn btn-primary" disabled={!draft.lines.length || alreadyApproved || c.role !== 'owner'} onClick={() => {
+          const runId = uid();
+          update(s => {
+            const lines = draft.lines.map(l => ({ workerId: l.workerId, earned: l.earned, advanceRecovered: l.advanceRecovered, net: l.net, paymentId: l.net > 0 ? uid() : undefined }));
+            s.payRuns.push({ id: runId, projectId: site.id, from: range.from, to: range.to, weekStart: pr.weekStart, status: 'approved', lines, createdAt: new Date().toISOString(), approvedAt: new Date().toISOString() });
+            for (const l of lines) if (l.net > 0) s.workerPayments.unshift({ id: l.paymentId!, workerId: l.workerId, projectId: site.id, date: range.to, amount: l.net, type: 'weekly', note: `Hafta ${range.from} – ${range.to}`, voided: false, payRunId: runId });
+          }, 'payrun-approve', `Hafta ${range.from} → ${range.to} — ${fmtRs(draft.totalNet)}`);
+          c.success('✓ ' + L.payRunApproved);
+        }}>✓ {L.approve} ({fmtRs(draft.totalNet)})</button>
+      </div>
+      {state.payRuns.filter(r => r.projectId === site.id).length > 0 && (
+        <div className="mt">{state.payRuns.filter(r => r.projectId === site.id).map(r => (
+          <p key={r.id} className="small num">{r.from} → {r.to} · <span className={'chip ' + (r.status === 'approved' ? 'chip-green' : 'chip-amber')}>{r.status === 'approved' ? L.payRunApproved : L.payRunDraft}</span> · {L.net} {fmtRs(sum(r.lines.map(l => l.net)))}</p>))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Muster Roll: month grid P/½/A/L/H/W/D + wage totals, printable. */
+function MusterRollView(c: Ctx) {
+  const { state, L, site } = c;
+  const [month, setMonth] = useState(today().slice(0, 7));
+  if (!site) return null;
+  const roll = musterRoll(state, site.id, month);
+  const print = () => printHtml(L.musterRoll, `<h1>${escHtml(state.profile.businessName || L.app)}</h1>
+    <h2>${L.musterRoll} — ${escHtml(site.name)} — ${month}</h2>
+    <table><tr><th>${L.name}</th>${Array.from({ length: roll.daysInMonth }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>${L.earned}</th><th>${L.paid}</th><th>${L.balance}</th></tr>
+    ${roll.rows.map(r => `<tr><td>${escHtml(r.worker.name)}</td>${r.days.map(d => `<td>${d.code}${d.ot ? '+' + d.ot + 'h' : ''}</td>`).join('')}<td>${fmtRs(r.earned)}</td><td>${fmtRs(r.paid)}</td><td>${fmtRs(r.balance)}</td></tr>`).join('')}</table>
+    <p>P = ${L.full} · ½ = ${L.half} · A = ${L.absent} · L = ${L.leave} · H = ${L.holiday} · W = ${L.weeklyoff} · D = ${L.double}</p>
+    <p style="margin-top:48px">___________________<br>${L.signature}</p>`);
+  return (
+    <div className="card mb"><h3><Icon name="calendar" />{L.musterRoll}</h3>
+      <div className="row wrap"><input className="input num" type="month" style={{ maxWidth: 200 }} value={month} onChange={e => setMonth(e.target.value)} />
+        <button className="btn btn-sm" onClick={print}><Icon name="file" size={19} />PDF / {L.printSlip}</button></div>
+      {roll.rows.length ? (
+        <div className="table-wrap mt"><table className="ledger-table"><thead><tr>
+          <th>{L.name}</th>{Array.from({ length: roll.daysInMonth }, (_, i) => <th key={i} className="num">{i + 1}</th>)}
+          <th>{L.earned}</th><th>{L.balance}</th>
+        </tr></thead><tbody>
+          {roll.rows.map(r => (
+            <tr key={r.worker.id}><td>{r.worker.name}</td>
+              {r.days.map((d, i) => <td key={i} className="num"><b>{d.code}</b>{d.ot ? <span className="small">+{d.ot}h</span> : ''}</td>)}
+              <td className="num">{fmtRs(r.earned)}</td><td className="num"><b>{fmtRs(r.balance)}</b></td></tr>
+          ))}
+        </tbody></table></div>
+      ) : <p className="muted mt">{L.empty}</p>}
+      <p className="small muted mt">P = {L.full} · ½ = {L.half} · A = {L.absent} · L = {L.leave} · H = {L.holiday} · W = {L.weeklyoff} · D = {L.double}</p>
+    </div>
+  );
+}
+
+/** Ageing: who owes, how old is it. */
+function AgeingView(c: Ctx) {
+  const { state, L } = c;
+  const rows = ageingReport(state, today());
+  return (
+    <div className="card mb"><h3><Icon name="clock" />{L.ageing}</h3>
+      {rows.length ? (
+        <div className="table-wrap"><table className="ledger-table"><thead><tr>
+          <th>{L.name}</th><th>{L.balance}</th><th>{L.oldestUnpaid}</th><th>{L.ageDays}</th><th>Bucket</th>
+        </tr></thead><tbody>
+          {rows.map(r => (
+            <tr key={r.personId}><td>{r.name} <span className="chip">{r.kind}</span></td>
+              <td className="num"><b>{fmtRs(r.balance)}</b></td>
+              <td className="num">{r.oldestUnpaid} · {weekdayName(r.oldestUnpaid, state.settings.lang)}</td>
+              <td className="num">{r.ageDays}</td>
+              <td><span className={'chip ' + (r.bucket === '60+' ? 'chip-red' : r.bucket === '31–60' ? 'chip-amber' : 'chip-blue')}>{r.bucket}</span></td></tr>
+          ))}
+        </tbody></table></div>
+      ) : <p className="muted">{L.empty}</p>}
+    </div>
+  );
+}
+
+/** Budget vs actual (BOQ) + retention per site. */
+function BudgetView(c: Ctx) {
+  const { state, L, update } = c;
+  return (
+    <div className="card mb"><h3><Icon name="chart" />{L.budget} vs {L.actual} · {L.retention}</h3>
+      {state.projects.map(p => { const b = budgetVsActual(state, p); const ret = retentionFor(state, p); return (
+        <div key={p.id} className="mb">
+          <b>{p.name}</b>
+          {b.hasBudget && b.total.overrun && <span className="chip chip-red"> ⚠ {L.overrunAlert}</span>}
+          <div className="stat-grid mt">
+            <div><div className="muted small">{L.labor}: {L.budget} / {L.actual}</div><b className="num">{fmtRs(b.labor.budget)} / {fmtRs(b.labor.actual)}</b>
+              <div className="small num">{L.variance}: {fmtRs(b.labor.variance)} · {b.labor.pct}%</div></div>
+            <div><div className="muted small">{L.material}: {L.budget} / {L.actual}</div><b className="num">{fmtRs(b.material.budget)} / {fmtRs(b.material.actual)}</b>
+              <div className="small num">{L.variance}: {fmtRs(b.material.variance)} · {b.material.pct}%</div></div>
+            <div><div className="muted small">{L.retention} ({ret.pct}%)</div><b className="num">{fmtRs(ret.held)}</b>
+              <div className="small num">{L.releaseRetention}: {fmtRs(ret.released)}</div></div>
+          </div>
+          <div className="grid2 mt">
+            <div><label className="f">{L.labor} {L.budget}</label><input className="input num" type="number" defaultValue={p.budgetLabor ?? 0} disabled={c.role !== 'owner'}
+              onBlur={e => update(s => { s.projects.find(x => x.id === p.id)!.budgetLabor = num(e.target.value); }, 'budget', p.name + ' budget labor')} /></div>
+            <div><label className="f">{L.material} {L.budget}</label><input className="input num" type="number" defaultValue={p.budgetMaterial ?? 0} disabled={c.role !== 'owner'}
+              onBlur={e => update(s => { s.projects.find(x => x.id === p.id)!.budgetMaterial = num(e.target.value); }, 'budget', p.name + ' budget material')} /></div>
+            <div><label className="f">{L.retentionPct} % (0 = OFF)</label><input className="input num" type="number" min={0} max={10} defaultValue={p.retentionPct ?? 0} disabled={c.role !== 'owner'}
+              onBlur={e => update(s => { s.projects.find(x => x.id === p.id)!.retentionPct = Math.max(0, Math.min(10, Number(e.target.value) || 0)); }, 'retention', p.name + ' retention %')} /></div>
+            <div><label className="f">—</label><button className="btn btn-sm" disabled={c.role !== 'owner' || ret.held <= 0} onClick={() => {
+              update(s => {
+                const pr = s.projects.find(x => x.id === p.id)!;
+                s.ownerPayments.unshift({ id: uid(), projectId: p.id, ownerId: p.ownerId, date: today(), amount: ret.held, method: 'Retention release', note: L.releaseRetention, voided: false });
+                pr.retentionReleased = (pr.retentionReleased ?? 0) + ret.held;
+              }, 'retention-release', `${p.name} — ${fmtRs(ret.held)}`);
+              c.success('✓ ' + L.releaseRetention);
+            }}>{L.releaseRetention} ({fmtRs(ret.held)})</button></div>
+          </div>
+        </div>); })}
+    </div>
+  );
+}
+
+/** Material stock per site: in/out + low-stock alert. */
+function StockView(c: Ctx) {
+  const { state, L, update, site } = c;
+  const [item, setItem] = useState(''); const [cat, setCat] = useState('Cement');
+  const [qty, setQty] = useState(''); const [unit, setUnit] = useState('bags'); const [rate, setRate] = useState('');
+  const [dir, setDir] = useState<'in' | 'out'>('in'); const [date, setDate] = useState(today());
+  if (!site) return null;
+  const s = stockSummary(state, site.id, state.settings.payRules.lowStockQty);
+  return (
+    <div className="card mb"><h3><Icon name="box" />{L.stock} — {site.name}</h3>
+      {s.low.length > 0 && <p><span className="chip chip-red">⚠ {L.lowStock}: {s.low.map(x => `${x.item} (${x.qty} ${x.unit})`).join(' · ')}</span></p>}
+      <div className="grid2">
+        <div><label className="f">{L.item}</label><input className="input" value={item} onChange={e => setItem(e.target.value)} placeholder="Cement 50kg" /></div>
+        <div><label className="f">{L.category}</label><select className="input" value={cat} onChange={e => setCat(e.target.value)}>
+          {EXPENSE_CATEGORIES.map(x => <option key={x} value={x}>{x}</option>)}</select></div>
+        <div><label className="f">{L.qtyShort}</label><input className="input num" inputMode="decimal" value={qty} onChange={e => setQty(e.target.value)} /></div>
+        <div><label className="f">{L.unit}</label><select className="input" value={unit} onChange={e => setUnit(e.target.value)}>
+          {['bags', 'kg', 'tons', 'sq ft', 'pieces', 'litres'].map(u => <option key={u}>{u}</option>)}</select></div>
+        <div><label className="f">{L.unitRate}</label><input className="input num" inputMode="numeric" value={rate} onChange={e => setRate(e.target.value)} /></div>
+        <div><label className="f">{L.date}</label><input className="input num" type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+      </div>
+      <div className="row wrap mt">
+        <button className={'btn btn-sm' + (dir === 'in' ? ' btn-primary' : '')} onClick={() => setDir('in')}>+ {L.stockIn}</button>
+        <button className={'btn btn-sm' + (dir === 'out' ? ' btn-accent' : '')} onClick={() => setDir('out')}>− {L.stockOut}</button>
+        <button className="btn btn-primary" disabled={!item || !(Number(qty) > 0) || !num(rate) || c.role === 'viewer'} onClick={() => {
+          update(s2 => s2.stockEntries.push({ id: uid(), projectId: site.id, date, category: cat, item, qty: Number(qty), unit, unitRate: num(rate), direction: dir, note: '', voided: false }),
+            'stock', `${item} ${dir} ${qty} ${unit}`);
+          setItem(''); setQty(''); setRate(''); c.success('✓ ' + L.save);
+        }}>✓ {L.save}</button>
+      </div>
+      {s.rows.length ? (
+        <div className="table-wrap mt"><table className="ledger-table"><thead><tr>
+          <th>{L.item}</th><th>{L.stockQty}</th><th>{L.stockValue}</th><th />
+        </tr></thead><tbody>
+          {s.rows.map(r => (
+            <tr key={r.category + r.item}><td>{r.item} <span className="chip">{r.category}</span></td>
+              <td className="num">{r.qty} {r.unit} {r.qty <= state.settings.payRules.lowStockQty && <span className="chip chip-red">{L.lowStock}</span>}</td>
+              <td className="num">{fmtRs(r.value)}</td><td /></tr>
+          ))}
+          <tr><td><b>{L.total}</b></td><td /><td className="num"><b>{fmtRs(s.totalValue)}</b></td><td /></tr>
+        </tbody></table></div>
+      ) : <p className="muted mt">{L.empty}</p>}
+      {state.stockEntries.filter(e => e.projectId === site.id && !e.voided).slice(-8).reverse().map(e => (
+        <div key={e.id} className="row between small mt">
+          <span>{fmtDateWeek(e.date, state.settings.lang)} · {e.item} — {e.direction === 'in' ? '+' : '−'}{e.qty} {e.unit} · {fmtRs(e.qty * e.unitRate)}</span>
+          {c.role === 'owner' && <button className="btn btn-sm btn-ghost" onClick={() => {
+            update(s2 => { s2.stockEntries.find(x => x.id === e.id)!.voided = true; }, 'void', `${e.item} ${e.direction} ${e.qty} ${e.unit}`);
+            c.showToast('✓ ' + L.void, () => update(s2 => { s2.stockEntries.find(x => x.id === e.id)!.voided = false; }, 'void-undo', e.item));
+          }}>{L.voidIt}</button>}
+        </div>
+      ))}
+    </div>
+  );
+}
+
 function Report(c: Ctx) {
   const { state, L } = c;
   const [search, setSearch] = useState('');
@@ -1402,6 +1687,11 @@ function Report(c: Ctx) {
           </div>); })}
         {!state.projects.length && <p className="muted">{L.empty}</p>}
       </div>
+      <PayRunView {...c} />
+      <MusterRollView {...c} />
+      <AgeingView {...c} />
+      <BudgetView {...c} />
+      <StockView {...c} />
       <div className="card mb"><h3>{L.whoOwes}</h3>
         <table><thead><tr><th>{L.name}</th><th>{L.earned}</th><th>{L.paid}</th><th>{L.balance}</th></tr></thead><tbody>
           {state.owners.map(o => { const rem = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
@@ -1494,6 +1784,27 @@ function Settings(c: Ctx) {
         <label className="f">Owner {L.installment} reminder ({L.date}) — 7 / 15</label>
         <select className="input" value={state.settings.reminderDays} onChange={e => update(s => { s.settings.reminderDays = Number(e.target.value); })}>
           <option value={7}>7</option><option value={15}>15</option></select>
+      </div>
+      <div className="card mb"><h3><Icon name="wallet" />{L.payRules}</h3>
+        <div className="grid2">
+          <div><label className="f">{L.weekStart}</label><select className="input" value={state.settings.payRules.weekStart}
+            onChange={e => update(s => { s.settings.payRules.weekStart = e.target.value as 'sat' | 'mon'; }, 'settings')}>
+            <option value="sat">{L.weekSat}</option><option value="mon">{L.weekMon}</option></select></div>
+          <div><label className="f">{L.otMultiplier}</label><select className="input" value={state.settings.payRules.otMultiplier}
+            onChange={e => update(s => { s.settings.payRules.otMultiplier = Number(e.target.value); }, 'settings')}>
+            <option value={1}>1×</option><option value={1.5}>1.5×</option><option value={2}>2×</option></select></div>
+          <div><label className="f">{L.lowStockQty}</label><input className="input num" type="number" value={state.settings.payRules.lowStockQty}
+            onChange={e => update(s => { s.settings.payRules.lowStockQty = num(e.target.value); }, 'settings')} /></div>
+        </div>
+        <div className="row wrap mt">
+          {([['leavePaid', L.leavePaid], ['holidayPaid', L.holidayPaid], ['weeklyOffPaid', L.weeklyOffPaid]] as const).map(([k, label]) => (
+            <label key={k} className="row" style={{ minHeight: 48 }}>
+              <input type="checkbox" style={{ width: 26, height: 26 }} checked={state.settings.payRules[k]}
+                onChange={e => update(s => { s.settings.payRules[k] = e.target.checked; }, 'settings')} />
+              {label}</label>
+          ))}
+        </div>
+        <p className="small muted">OT: {L.dailyRate} ÷ 8 × {state.settings.payRules.otMultiplier} · {L.double}: 2× {L.dailyRate}</p>
       </div>
       <div className="card mb"><h3><Icon name="lock" />PIN</h3>
         <p className="small muted">{state.settings.pinHash ? 'PIN ✓ (hashed)' : L.pinSet}</p>

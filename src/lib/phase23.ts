@@ -19,6 +19,8 @@ export function kindForAction(action?: string): ActionKind {
   if (action === 'ui-pref') return 'ui-pref';
   if (action === 'role-switch') return 'role-switch';
   if (action === 'attendance' || action === 'attendance-edit' || action === 'attendance-void' || action === 'attendance-void-undo') return 'attendance';
+  if (action === 'payrun-approve' || action === 'retention-release' || action.startsWith('settlement')) return 'settlement';
+  if (action === 'payrun' || action === 'naap' || action === 'stock' || action === 'budget' || action === 'retention') return 'add-entry';
   if (action === 'message' || action === 'message-scheduled') return 'message';
   if (action === 'rate-change') return 'edit-rate';
   if (action === 'void' || action === 'quotation-void') return 'void';
@@ -125,7 +127,8 @@ export function monthlyReport(state: AppState, month: string) {
   const cashIn = sum(state.ownerPayments.filter(p => inMonth(p.date) && !p.voided).map(p => p.amount));
   const workerOut = sum(state.workerPayments.filter(p => inMonth(p.date) && !p.voided).map(p => p.amount));
   const material = sum(state.expenses.filter(e => inMonth(e.date) && !e.voided).map(e => e.amount));
-  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided).map(a => a.amount));
+  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided).map(a => a.amount))
+    + sum((state.naapEntries ?? []).filter(n => inMonth(n.date) && !n.voided).map(n => n.amount));
   const byCategory: Record<string, number> = {};
   state.expenses.filter(e => inMonth(e.date) && !e.voided).forEach(e => { byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amount; });
   return { month, cashIn, workerOut, material, labor, cashOut: workerOut + material, net: cashIn - workerOut - material, byCategory };
