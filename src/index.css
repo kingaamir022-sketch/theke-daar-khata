@@ -723,3 +723,14 @@ input[type="file"].input::file-selector-button{background:linear-gradient(135deg
 .person-pay .pay-label{font-size:14px;line-height:1.8;text-align:center}
 .person-pay .pay-amt{font-size:clamp(12px,3.55vw,18px);letter-spacing:-.03em;text-align:center}
 .person-pay .pay-box{overflow:hidden}
+
+/* fix round 2026-12-14: people card squeeze, date input truncation */
+.person-card{flex-wrap:wrap}
+.person-main{flex:1 1 170px}
+.person-actions{flex:none}
+@media(max-width:640px){
+  .person-actions{flex-basis:100%;order:3;margin-top:4px}
+  .person-actions .btn{flex:1}
+  .person-pay .pay-amt{font-size:clamp(14px,4.4vw,18px)}
+}
+.date-bar .input{min-width:150px;flex:1 1 150px}

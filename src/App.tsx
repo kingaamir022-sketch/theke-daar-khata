@@ -1244,7 +1244,7 @@ function People(c: Ctx) {
               <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.received)))}</div></div>
               <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
             </div></div>
-          <span className="row wrap"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button>
+          <span className="row wrap person-actions"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button>
           {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, o.id, o.name, sum(tot.map(x => x.remaining)))}>✕ {L.removePerson}</button>}</span></div>;
       })}
       <h3>{L.worker} / {L.supplier}</h3>
@@ -1261,7 +1261,7 @@ function People(c: Ctx) {
                 : <div className="pay-box pay-box-due"><div className="pay-label">{L.baqaya}</div><div className="pay-amt num">{fmtRs(led.balance)}</div></div>}
             </div>
             <div className="small muted mt">{w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></div></div>
-          <span className="row wrap"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button>
+          <span className="row wrap person-actions"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button>
           {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, w.id, w.name, led.balance)}>✕ {L.removePerson}</button>}</span></div>); })}
       {!activeOwners(state).length && !activeWorkers(state).length && <div className="card muted">{L.empty}</div>}
     </div>
@@ -1902,7 +1902,7 @@ function Report(c: Ctx) {
       <BudgetView {...c} />
       <StockView {...c} />
       <div className="card mb"><h3>{L.whoOwes}</h3>
-        <table><thead><tr><th>{L.name}</th><th>{L.earned}</th><th>{L.paid}</th><th>{L.balance}</th></tr></thead><tbody>
+        <div className="table-wrap"><table><thead><tr><th>{L.name}</th><th>{L.earned}</th><th>{L.paid}</th><th>{L.balance}</th></tr></thead><tbody>
           {state.owners.map(o => { const rem = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
             return <tr key={o.id}><td>{o.name} ({L.owner})</td><td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).contractTotal)))}</td>
               <td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).received)))}</td>
@@ -1911,7 +1911,7 @@ function Report(c: Ctx) {
             return <tr key={w.id}><td>{w.name} ({L[w.type]})</td><td className="num">{fmtRs(led.earned)}</td>
               <td className="num">{fmtRs(led.paid)}</td><td className={'num ' + (led.balance < 0 ? 'neg' : 'pos')}><b>{fmtRs(led.balance)}</b>
               {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}</span>}</td></tr>; })}
-        </tbody></table>
+        </tbody></table></div>
         <div className="row wrap mt">
           <button className="btn btn-primary" onClick={exportCsv}><Icon name="download" />{L.exportCsv}</button>
           <button className="btn" onClick={() => download('theke-daar-khata-backup.json', JSON.stringify(state, null, 2), 'application/json')}><Icon name="download" />JSON {L.backup}</button>
