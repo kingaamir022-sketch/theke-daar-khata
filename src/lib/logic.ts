@@ -1,4 +1,5 @@
 import type { AppState, Attendance, AttStatus, MsgLang, Project, RateHistory, TemplateKey, Worker } from './types';
+import { uid } from './types';
 
 /** Whole-rupee rounding (spec §12): fractions round to nearest rupee. */
 export const roundRs = (n: number) => Math.round(n);
@@ -56,6 +57,10 @@ export function resolveAttendanceRate(existing: Attendance | undefined, history:
 }
 
 export const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
+
+/** Soft-removed people (Banda Hatayein) are hidden from active lists; history/balances stay. */
+export const activeWorkers = (state: AppState) => state.workers.filter(w => !w.archived);
+export const activeOwners = (state: AppState) => state.owners.filter(o => !o.archived);
 
 /** Advance already recovered through approved pay runs (oldest-first recovery). */
 export function advanceRecoveredTotal(state: AppState, workerId: string): number {
@@ -175,7 +180,7 @@ export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; 
 }
 
 export interface RemovedItem {
-  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations' | 'naapEntries' | 'stockEntries';
+  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations' | 'naapEntries' | 'stockEntries' | 'workers' | 'owners';
   id: string; date: string; person: string; label: string; detail: string; amount: number; voidedAt?: string;
 }
 /** Everything ever voided (removed) — attendance, payments, expenses, variations, quotations. Never hard-deleted. */
@@ -214,6 +219,13 @@ export function removedItems(state: AppState): RemovedItem[] {
   for (const e of (state.stockEntries ?? []).filter(x => x.voided)) {
     items.push({ collection: 'stockEntries', id: e.id, date: e.date, person: '', label: e.item, detail: `${e.direction === 'in' ? 'In' : 'Out'} ${e.qty} ${e.unit}`, amount: e.qty * e.unitRate, voidedAt: voidedAt(e.item, e.date) });
   }
+  for (const w of state.workers.filter(x => x.archived)) {
+    items.push({ collection: 'workers', id: w.id, date: (w.archivedAt ?? '').slice(0, 10), person: w.name, label: w.type, detail: '', amount: workerLedger(state, w.id).balance, voidedAt: w.archivedAt });
+  }
+  for (const o of state.owners.filter(x => x.archived)) {
+    const remaining = sum(state.projects.filter(pr => pr.ownerId === o.id).map(pr => projectTotals(state, pr).remaining));
+    items.push({ collection: 'owners', id: o.id, date: (o.archivedAt ?? '').slice(0, 10), person: o.name, label: 'owner', detail: '', amount: remaining, voidedAt: o.archivedAt });
+  }
   return items.sort((a, b) => b.date.localeCompare(a.date));
 }
 
@@ -232,6 +244,112 @@ export function weekdayName(date: string, lang: 'ur' | 'en'): string {
 export function fmtDateWeek(date: string, lang: 'ur' | 'en'): string {
   const [y, m, d] = date.split('-').map(Number);
   return `${d} ${MONTHS_SHORT[(m || 1) - 1]} · ${weekdayName(date, lang)}`;
+}
+
+/* ================= Backfill attendance (Pichli Haazri — ek click mein) =================
+ * A person added late gets past attendance in ONE click, either copied from
+ * another worker's pattern (same days/statuses) or a date range with one
+ * status. Amounts always use THIS person's rate for each date (rate history
+ * respected). Existing records are NEVER overwritten — they are skipped.
+ * Settlement-locked / pay-run-locked dates are skipped with a count. */
+
+export type BackfillMode = 'copy' | 'range';
+export type BackfillDayAction = 'create' | 'existing' | 'locked' | 'skipped-sunday' | 'no-source';
+export interface BackfillDay {
+  date: string; status: AttStatus; fraction?: number; overtimeHours?: number;
+  rate: number; amount: number; action: BackfillDayAction;
+}
+export interface BackfillPlan {
+  workerId: string; mode: BackfillMode; from: string; to: string; sourceWorkerId?: string;
+  days: BackfillDay[]; createCount: number; existingCount: number; lockedCount: number;
+  skippedSundayCount: number; noSourceCount: number; totalAmount: number; truncated: boolean;
+}
+
+/** Inclusive YYYY-MM-DD list (UTC, so timezone never shifts a day). Capped at 366 days. */
+export function dateRange(from: string, to: string): { dates: string[]; truncated: boolean } {
+  const parse = (s: string) => { const [y, m, d] = s.split('-').map(Number); return Date.UTC(y, (m || 1) - 1, d || 1); };
+  if (!from || !to || from > to) return { dates: [], truncated: false };
+  const dates: string[] = [];
+  let cur = parse(from); const end = parse(to);
+  while (cur <= end && dates.length < 366) {
+    dates.push(new Date(cur).toISOString().slice(0, 10));
+    cur += 86400000;
+  }
+  return { dates, truncated: cur <= end };
+}
+
+/** True when attendance for this worker+date is locked (closed settlement or approved pay run). */
+export function isAttendanceLocked(state: AppState, workerId: string, date: string): boolean {
+  return state.settlements.some(s => s.workerId === workerId && !s.unlocked && date >= s.from && date <= s.to)
+    || isPayRunLocked(state, workerId, date);
+}
+
+export function planBackfill(state: AppState, opts: {
+  workerId: string; from: string; to: string; mode: BackfillMode;
+  status?: AttStatus; skipSundays?: boolean; sourceWorkerId?: string;
+}): BackfillPlan {
+  const w = state.workers.find(x => x.id === opts.workerId);
+  const { dates, truncated } = dateRange(opts.from, opts.to);
+  const pr = state.settings.payRules;
+  const days: BackfillDay[] = dates.map(date => {
+    const rate = w ? rateForDate(state.rateHistory, w.id, date, w.dailyRate) : 0;
+    let status: AttStatus = opts.status ?? 'full';
+    let fraction: number | undefined; let overtimeHours: number | undefined;
+    let action: BackfillDayAction = 'create';
+    if (opts.mode === 'copy') {
+      const src = state.attendance.find(a => a.workerId === opts.sourceWorkerId && a.date === date && !a.voided);
+      if (!src) action = 'no-source';
+      else { status = src.status; fraction = src.fraction; overtimeHours = src.overtimeHours; }
+    } else if (opts.skipSundays && weekdayOf(date) === 0) {
+      action = 'skipped-sunday';
+    }
+    if (action === 'create') {
+      // Any existing record (even voided/removed) is left untouched — never overwrite silently.
+      if (state.attendance.some(a => a.workerId === opts.workerId && a.date === date)) action = 'existing';
+      else if (isAttendanceLocked(state, opts.workerId, date)) action = 'locked';
+    }
+    const amount = action === 'create' && w ? attendanceAmount(status, rate, {
+      fraction, overtimeHours,
+      overtimeHourRate: status === 'overtime' ? (w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier)) : undefined,
+      otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid,
+    }) : 0;
+    return { date, status, fraction, overtimeHours, rate, amount, action };
+  });
+  const count = (a: BackfillDayAction) => days.filter(d => d.action === a).length;
+  return {
+    workerId: opts.workerId, mode: opts.mode, from: opts.from, to: opts.to, sourceWorkerId: opts.sourceWorkerId,
+    days, createCount: count('create'), existingCount: count('existing'), lockedCount: count('locked'),
+    skippedSundayCount: count('skipped-sunday'), noSourceCount: count('no-source'),
+    totalAmount: sum(days.map(d => d.amount)), truncated,
+  };
+}
+
+/** Apply a backfill plan: create every 'create' day as its own record. Returns created ids (for batch Undo). */
+export function applyBackfillPlan(state: AppState, plan: BackfillPlan): string[] {
+  const w = state.workers.find(x => x.id === plan.workerId);
+  if (!w) return [];
+  const ids: string[] = [];
+  for (const d of plan.days) {
+    if (d.action !== 'create') continue;
+    // Re-check at apply time: a record may have appeared since the preview.
+    if (state.attendance.some(a => a.workerId === w.id && a.date === d.date)) continue;
+    if (isAttendanceLocked(state, w.id, d.date)) continue;
+    const id = uid(); ids.push(id);
+    state.attendance.push({
+      id, workerId: w.id, projectId: w.projectId, date: d.date, status: d.status,
+      fraction: d.fraction, overtimeHours: d.overtimeHours,
+      overtimeHourRate: d.status === 'overtime' ? (w.overtimeHourRate ?? otHourRate(d.rate, state.settings.payRules.otMultiplier)) : undefined,
+      rateUsed: d.rate, amount: d.amount, note: 'Backfill', voided: false,
+    });
+  }
+  return ids;
+}
+
+/** Batch Undo for a backfill: void (never hard-delete) every record the batch created. */
+export function voidAttendanceBatch(state: AppState, ids: string[]): number {
+  let n = 0;
+  for (const a of state.attendance) if (ids.includes(a.id) && !a.voided) { a.voided = true; n++; }
+  return n;
 }
 
 /** Retention on owner billing: held = payments × pct% − released (pct 0 = OFF, default). */
@@ -364,7 +482,7 @@ export function queueProgress(items: { status: string }[]) {
  * NOT a fallback to default Full.
  */
 export function attendanceDayTotal(state: AppState, date: string, projectId?: string): number {
-  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
+  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
   return sum(workers.map(w => {
     const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
     if (rec) return rec.voided ? 0 : rec.amount;
@@ -409,7 +527,7 @@ export function isPayRunLocked(state: AppState, workerId: string, date: string):
  * Recovery never makes a run negative; remainder carries forward visibly.
  */
 export function buildPayRun(state: AppState, projectId: string, from: string, to: string, weekStart: 'sat' | 'mon') {
-  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
+  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
   const lines = workers.map(w => {
     const atts = state.attendance.filter(a => a.workerId === w.id && !a.voided && a.date >= from && a.date <= to && !isPayRunLocked(state, w.id, a.date));
     const attEarned = sum(atts.map(a => a.amount));
@@ -430,7 +548,7 @@ export function musterCode(status: AttStatus): string {
 export function musterRoll(state: AppState, projectId: string, month: string) {
   const [y, m] = month.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
+  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
   const rows = workers.map(w => {
     const days: { code: string; ot: number }[] = [];
     for (let d = 1; d <= daysInMonth; d++) {
@@ -451,7 +569,7 @@ export function ageingBucket(ageDays: number): string {
 }
 export function ageingReport(state: AppState, todayStr: string) {
   const out: { personId: string; name: string; kind: string; balance: number; oldestUnpaid: string; ageDays: number; bucket: string }[] = [];
-  for (const w of state.workers) {
+  for (const w of activeWorkers(state)) {
     const t = buildLedgerRows(state, w.id);
     if (t.balance <= 0) continue;
     // Oldest date where the running balance first went positive and never came back to 0.
@@ -463,7 +581,7 @@ export function ageingReport(state: AppState, todayStr: string) {
     const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00').getTime() - new Date(oldest + 'T00:00:00').getTime()) / 86400000));
     out.push({ personId: w.id, name: w.name, kind: w.type, balance: t.balance, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
   }
-  for (const o of state.owners) {
+  for (const o of activeOwners(state)) {
     const remaining = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
     if (remaining <= 0) continue;
     const oldest = state.projects.filter(p => p.ownerId === o.id).map(p => p.startDate).sort()[0] ?? todayStr;

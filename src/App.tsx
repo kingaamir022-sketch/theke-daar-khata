@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { uid, today } from './lib/types';
-import { ageingReport, applyAttendanceEdit, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, escHtml, fmtDateWeek, fmtRs, hashPin, isPayRunLocked, musterCode, musterRoll, otHourRate, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, waLink, waNumber, weekdayName, weekRange, workerLedger } from './lib/logic';
+import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, escHtml, fmtDateWeek, fmtRs, hashPin, isPayRunLocked, musterCode, musterRoll, otHourRate, planBackfill, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -434,7 +434,7 @@ function RemovedView(c: Ctx) {
   const { state, L, update } = c;
   const items = removedItems(state);
   const restore = (item: ReturnType<typeof removedItems>[number]) => {
-    const action = item.collection === 'attendance' ? 'attendance-void-undo' : 'void-undo';
+    const action = item.collection === 'attendance' ? 'attendance-void-undo' : (item.collection === 'workers' || item.collection === 'owners') ? 'person-restore' : 'void-undo';
     const setVoid = (s: AppState, v: boolean) => {
       if (item.collection === 'attendance') s.attendance.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'workerPayments') s.workerPayments.find(a => a.id === item.id)!.voided = v;
@@ -443,6 +443,8 @@ function RemovedView(c: Ctx) {
       else if (item.collection === 'variations') s.variations.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'naapEntries') s.naapEntries.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'stockEntries') s.stockEntries.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'workers') { const w2 = s.workers.find(a => a.id === item.id)!; w2.archived = v; w2.archivedAt = v ? new Date().toISOString() : undefined; }
+      else if (item.collection === 'owners') { const o2 = s.owners.find(a => a.id === item.id)!; o2.archived = v; o2.archivedAt = v ? new Date().toISOString() : undefined; }
       else s.quotations.find(a => a.id === item.id)!.voided = v;
     };
     update(s => setVoid(s, false), action, `${item.person} — ${item.date} — ${item.label}`);
@@ -453,12 +455,12 @@ function RemovedView(c: Ctx) {
       <h3>{L.removed} <span className="chip chip-amber">{items.length}</span></h3>
       {!items.length && <div className="card muted">{L.removedEmpty}</div>}
       {items.map(it => (
-        <div key={it.collection + it.id} className="card mb voided">
+        <div key={it.collection + it.id} className={'card mb' + ((it.collection === 'workers' || it.collection === 'owners') ? '' : ' voided')}>
           <div className="row wrap">
             <div className="grow">
               <b>{it.person || it.label}</b>
-              <div className="small muted num">{it.date} · {weekdayName(it.date, state.settings.lang)}</div>
-              <div className="small muted">{it.label}{it.detail ? ` — ${it.detail}` : ''}{it.amount ? ` · ${fmtRs(it.amount)}` : ''}</div>
+              {it.date && <div className="small muted num">{it.date} · {weekdayName(it.date, state.settings.lang)}</div>}
+              <div className="small muted">{(it.collection === 'workers' || it.collection === 'owners') ? L.removePerson : it.label}{it.detail ? ` — ${it.detail}` : ''}{it.amount ? ` · ${L.baqaya} ${fmtRs(it.amount)}` : ''}</div>
               {it.voidedAt && <div className="small muted num">{L.removedBy} {it.voidedAt.slice(0, 16).replace('T', ' ')}</div>}
             </div>
             <span className="chip chip-red">{L.void}</span>
@@ -472,13 +474,158 @@ function RemovedView(c: Ctx) {
   );
 }
 
+/**
+ * "Banda Hatayein" (Remove Person): soft-remove only (void-never-delete).
+ * Person disappears from people/attendance/send queue/pay run, but ALL
+ * history and balance stay; restore from "Hatayi gayi" (Removed). Owner only.
+ */
+function removePerson(c: Ctx, personId: string, name: string, balance: number, after?: () => void) {
+  const { L, update } = c;
+  const warn = balance !== 0 ? `${name} — ${L.baqaya}: ${fmtRs(balance)}\n${L.removePersonWarn}` : `${name} — ${L.removePerson}?`;
+  if (!confirm(warn)) return;
+  const setArchived = (s: AppState, v: boolean) => {
+    const t2 = s.workers.find(x => x.id === personId) ?? s.owners.find(x => x.id === personId);
+    if (t2) { t2.archived = v; t2.archivedAt = v ? new Date().toISOString() : undefined; }
+  };
+  update(s => setArchived(s, true), 'person-remove', `${name} — ${L.baqaya} ${fmtRs(balance)}`);
+  c.showToast('✓ ' + L.personRemoved, () => update(s => setArchived(s, false), 'person-restore', name));
+  after?.();
+}
+
+/**
+ * "Pichli Haazri — Ek Click Mein" (Backfill Attendance): a person added late
+ * gets past attendance in one click — copied from another worker's pattern
+ * (same days/statuses) or a date range with one status. Mistri and
+ * Mazdoor/Helper are listed separately (alag alag), each with their own rate.
+ * Preview first; existing days are never overwritten; locked dates skipped.
+ */
+function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId?: string; onDone: () => void }) {
+  const { state, L, update } = c;
+  const daily = activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier');
+  const mistris = daily.filter(w => w.type === 'mistri');
+  const mazdoors = daily.filter(w => w.type !== 'mistri');
+  const shiftDay = (base: string, days: number) => { const d = new Date(base + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
+  const [workerId, setWorkerId] = useState(initialWorkerId && daily.some(w => w.id === initialWorkerId) ? initialWorkerId : '');
+  const [mode, setMode] = useState<BackfillMode>('copy');
+  const [sourceId, setSourceId] = useState('');
+  const [from, setFrom] = useState(shiftDay(today(), -6));
+  const [to, setTo] = useState(today());
+  const [status, setStatus] = useState<AttStatus>('full');
+  const [skipSundays, setSkipSundays] = useState(true);
+  const target = daily.find(w => w.id === workerId);
+  // Source list: same group first (mistri copies mistri, mazdoor copies mazdoor).
+  const sourceGroups = target?.type === 'mistri'
+    ? [{ label: L.mistri, list: mistris }, { label: L.mazdoorHelper, list: mazdoors }]
+    : [{ label: L.mazdoorHelper, list: mazdoors }, { label: L.mistri, list: mistris }];
+  const effectiveSource = sourceId && sourceId !== workerId ? sourceId
+    : sourceGroups.flatMap(g => g.list).find(w => w.id !== workerId)?.id ?? '';
+  const plan = workerId && (mode === 'range' || effectiveSource)
+    ? planBackfill(state, { workerId, from, to, mode, status, skipSundays, sourceWorkerId: effectiveSource || undefined })
+    : null;
+  const personBtn = (w: Worker, selected: boolean, onPick: () => void) => (
+    <button key={w.id} className={'btn btn-sm' + (selected ? ' btn-primary' : '')} onClick={onPick}>
+      {w.name} · <span className="num">{fmtRs(w.dailyRate)}</span>
+    </button>
+  );
+  const apply = () => {
+    if (!plan || !target || !plan.createCount) return;
+    const ids: string[] = [];
+    update(s => {
+      // Re-plan against current state so a stale preview can never overwrite a record.
+      const fresh = planBackfill(s, { workerId, from, to, mode, status, skipSundays, sourceWorkerId: effectiveSource || undefined });
+      ids.push(...applyBackfillPlan(s, fresh));
+    }, 'attendance-backfill', `${target.name} — ${from} → ${to} — ${plan.createCount} din — ${fmtRs(plan.totalAmount)}${mode === 'copy' ? ` — copy: ${daily.find(w => w.id === effectiveSource)?.name ?? ''}` : ` — ${status}`}`);
+    c.showToast(`✓ ${L.backfillDone}: ${plan.createCount} · ${fmtRs(plan.totalAmount)}`,
+      () => update(s => { voidAttendanceBatch(s, ids); }, 'attendance-backfill-undo', `${target.name} — ${from} → ${to}`));
+    onDone();
+  };
+  return (
+    <div className="card mb" style={{ border: '2px solid #0F766E' }}>
+      <h3><Icon name="check" />{L.backfill}</h3>
+      <p className="small muted">{L.backfillHint}</p>
+      <p className="f">{L.choosePerson}</p>
+      <p className="small"><b>{L.mistri}</b></p>
+      <div className="row wrap">{mistris.map(w => personBtn(w, w.id === workerId, () => setWorkerId(w.id)))}{!mistris.length && <span className="muted small">{L.empty}</span>}</div>
+      <p className="small mt"><b>{L.mazdoorHelper}</b></p>
+      <div className="row wrap">{mazdoors.map(w => personBtn(w, w.id === workerId, () => setWorkerId(w.id)))}{!mazdoors.length && <span className="muted small">{L.empty}</span>}</div>
+      <div className="row wrap mt">
+        <button className={'btn' + (mode === 'copy' ? ' btn-primary' : '')} onClick={() => setMode('copy')}>{L.backfillCopy}</button>
+        <button className={'btn' + (mode === 'range' ? ' btn-primary' : '')} onClick={() => setMode('range')}>{L.backfillRange}</button>
+      </div>
+      {mode === 'copy' && target && <>
+        <p className="f mt">{L.copyFrom}</p>
+        {sourceGroups.map(g => (
+          <div key={g.label}>
+            <p className="small"><b>{g.label}</b></p>
+            <div className="row wrap">{g.list.filter(w => w.id !== workerId).map(w => personBtn(w, w.id === effectiveSource, () => setSourceId(w.id)))}
+              {!g.list.some(w => w.id !== workerId) && <span className="muted small">{L.empty}</span>}</div>
+          </div>
+        ))}
+      </>}
+      <div className="grid2 mt">
+        <div><label className="f">{L.dateFrom}</label><input className="input num" type="date" value={from} onChange={e => setFrom(e.target.value)} /></div>
+        <div><label className="f">{L.dateTo}</label><input className="input num" type="date" value={to} onChange={e => setTo(e.target.value)} /></div>
+      </div>
+      {mode === 'range' && <>
+        <div className="att-btns">
+          {([['full', L.full], ['half', '½ ' + L.half], ['absent', L.absent], ['leave', L.leave]] as [AttStatus, string][]).map(([st, label]) => (
+            <button key={st} className={'att-btn' + (status === st ? ' sel-' + st : '')} onClick={() => setStatus(st)}>{label}</button>
+          ))}
+        </div>
+        <div className="att-btns mt">
+          {([['holiday', L.holiday], ['weeklyoff', L.weeklyoff]] as [AttStatus, string][]).map(([st, label]) => (
+            <button key={st} className={'att-btn' + (status === st ? ' sel-' + st : '')} onClick={() => setStatus(st)}>{label}</button>
+          ))}
+        </div>
+        <label className="row mt" style={{ cursor: 'pointer' }}>
+          <input type="checkbox" checked={skipSundays} onChange={e => setSkipSundays(e.target.checked)} style={{ width: 22, height: 22 }} />
+          <span>{L.skipSunday}</span>
+        </label>
+      </>}
+      {plan && target && (
+        <div className="mt">
+          <p className="f">{L.backfillPreview} — {target.name}</p>
+          <p>
+            <span className="chip chip-green">{L.newDays}: {plan.createCount} · {fmtRs(plan.totalAmount)}</span>{' '}
+            {plan.existingCount > 0 && <span className="chip chip-amber">{L.alreadyThere}: {plan.existingCount}</span>}{' '}
+            {plan.lockedCount > 0 && <span className="chip chip-red">{L.lockedSkip}: {plan.lockedCount}</span>}{' '}
+            {plan.skippedSundayCount > 0 && <span className="chip chip-blue">{L.skipSunday}: {plan.skippedSundayCount}</span>}{' '}
+            {plan.noSourceCount > 0 && <span className="chip">{L.noSourceDay}: {plan.noSourceCount}</span>}
+          </p>
+          <div style={{ maxHeight: 280, overflowY: 'auto' }}>
+            {plan.days.map(d => (
+              <div key={d.date} className="row wrap" style={{ padding: '6px 0', borderBottom: '1px solid var(--border)' }}>
+                <span className="grow num">{d.date} · {weekdayName(d.date, state.settings.lang)}</span>
+                <span className="chip">{L[d.status]}</span>
+                {d.action === 'create'
+                  ? <b className="num">{fmtRs(d.amount)}</b>
+                  : <span className={'chip ' + (d.action === 'existing' ? 'chip-amber' : d.action === 'locked' ? 'chip-red' : 'chip-blue')}>
+                      {d.action === 'existing' ? L.alreadyThere : d.action === 'locked' ? L.lockedSkip : d.action === 'skipped-sunday' ? L.skipSunday : L.noSourceDay}
+                    </span>}
+              </div>
+            ))}
+            {!plan.days.length && <p className="muted">{L.empty}</p>}
+          </div>
+        </div>
+      )}
+      <div className="row wrap mt">
+        <button className="btn btn-accent" disabled={c.role === 'viewer' || !plan?.createCount} onClick={apply}>
+          ✓ {L.applyBackfill}{plan ? ` (${plan.createCount} · ${fmtRs(plan.totalAmount)})` : ''}
+        </button>
+        <button className="btn" onClick={onDone}>{L.cancel}</button>
+      </div>
+    </div>
+  );
+}
+
 function AttendanceView(c: Ctx) {
   const { state, L, update, site } = c;
   const [date, setDate] = useState(today());
   const [editId, setEditId] = useState<string | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
+  const [showBackfill, setShowBackfill] = useState(false);
   const removedCount = removedItems(state).length;
-  const workers = state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!site || w.projectId === site.id));
+  const workers = activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!site || w.projectId === site.id));
   const dayTotal = attendanceDayTotal(state, date, site?.id);
   const shift = (days: number) => { const d = new Date(date); d.setDate(d.getDate() + days); setDate(d.toISOString().slice(0, 10)); };
 
@@ -533,10 +680,12 @@ function AttendanceView(c: Ctx) {
       <div className="row wrap mb">
         <button className="btn btn-primary" onClick={markAllFull}><Icon name="check" />{L.markAllFull}</button>
         <button className="btn" onClick={copyYesterday}><Icon name="copy" />{L.copyYesterday}</button>
-        <button className={'btn' + (showRemoved ? ' btn-accent' : '')} onClick={() => setShowRemoved(!showRemoved)}>{L.removed} <span className="chip chip-amber">{removedCount}</span></button>
+        <button className={'btn' + (showRemoved ? ' btn-accent' : '')} onClick={() => { setShowRemoved(!showRemoved); setShowBackfill(false); }}>{L.removed} <span className="chip chip-amber">{removedCount}</span></button>
+        <button className={'btn' + (showBackfill ? ' btn-accent' : '')} disabled={c.role === 'viewer'} onClick={() => { setShowBackfill(!showBackfill); setShowRemoved(false); }}><Icon name="check" />{L.backfill}</button>
       </div>
       <p className="small muted">{L.attendance}: {L.full} = {L.dailyRate} · {L.half} = {L.dailyRate} ÷ 2</p>
-      {showRemoved ? <RemovedView {...c} /> : <>
+      {showBackfill ? <BackfillPanel c={c} onDone={() => setShowBackfill(false)} />
+        : showRemoved ? <RemovedView {...c} /> : <>
       {workers.map(w => {
         const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
         const activeRec = rec && !rec.voided ? rec : undefined; // voided = removed: Rs 0, NOT default Full Day
@@ -618,7 +767,7 @@ function NaapForm(c: Ctx) {
       <p className="small muted">sq ft × Rs — {L.earned} {L.naap}</p>
       <div className="grid2">
         <div><label className="f">{L.worker}</label><select className="input" value={workerId} onChange={e => setWorkerId(e.target.value)}>
-          <option value="">—</option>{state.workers.filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+          <option value="">—</option>{activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
         <div><label className="f">{L.workDesc}</label><input className="input" value={desc} onChange={e => setDesc(e.target.value)} placeholder="Plaster / پلستر" /></div>
         <div><label className="f">{L.unit}</label><select className="input" value={unit} onChange={e => setUnit(e.target.value)}>
           {['sq ft', 'bricks', 'bags', 'kanal', 'ft', 'day'].map(u => <option key={u}>{u}</option>)}</select></div>
@@ -730,7 +879,7 @@ function Money(c: Ctx) {
         <label className="f">{L.worker} / {L.supplier}</label>
         <select className="input" value={wpWorker} onChange={e => setWpWorker(e.target.value)}>
           <option value="">—</option>
-          {state.workers.map(w => <option key={w.id} value={w.id}>{w.name} ({L[w.type]}) — {L.balance} {fmtRs(workerLedger(state, w.id).balance)}</option>)}
+          {activeWorkers(state).map(w => <option key={w.id} value={w.id}>{w.name} ({L[w.type]}) — {L.balance} {fmtRs(workerLedger(state, w.id).balance)}</option>)}
         </select>
         {wpLed && <p className="small">{L.earned}: <b className="num">{fmtRs(wpLed.earned)}</b> · {L.paid}: <b className="num">{fmtRs(wpLed.paid)}</b> · {L.balance}: <b className={'num ' + (wpLed.balance < 0 ? 'neg' : 'pos')}>{fmtRs(wpLed.balance)}</b>
           {wpLed.balance < 0 && <span className="chip chip-red"> {L.advanceGiven}: {fmtRs(-wpLed.balance)}</span>}</p>}
@@ -773,7 +922,7 @@ function Money(c: Ctx) {
             {EXPENSE_CATEGORIES.map(x => <option key={x} value={x}>{catLabel(x, state.settings.lang)}</option>)}</select></div>
           <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={expAmt} onChange={e => setExpAmt(e.target.value)} /></div>
           <div><label className="f">{L.supplier}</label><select className="input" value={expSupplier} onChange={e => setExpSupplier(e.target.value)}>
-            <option value="">—</option>{state.workers.filter(w => w.type === 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+            <option value="">—</option>{activeWorkers(state).filter(w => w.type === 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
           <div><label className="f">{L.date}</label><input className="input num" type="date" value={expDate} onChange={e => setExpDate(e.target.value)} /></div>
           <div><label className="f">{L.note}</label><input className="input" value={expNote} onChange={e => setExpNote(e.target.value)} /></div>
           <div><label className="f">{L.photo}</label><input className="input" type="file" accept="image/*" onChange={e => readPhoto(e.target.files?.[0], expPhotoRef)} /></div>
@@ -792,7 +941,7 @@ function Money(c: Ctx) {
             </div>
           ))}
         </div>
-        {state.workers.filter(w => w.type === 'supplier').map(w => { const led = workerLedger(state, w.id); return (
+        {activeWorkers(state).filter(w => w.type === 'supplier').map(w => { const led = workerLedger(state, w.id); return (
           <p key={w.id} className="small">{w.name}: {L.bought} <b className="num">{fmtRs(led.earned)}</b> · {L.paid} <b className="num">{fmtRs(led.paid)}</b> · {L.remaining} <b className="num neg">{fmtRs(led.balance)}</b></p>); })}
       </div>
 
@@ -839,8 +988,8 @@ function VoiceEntry(c: Ctx) {
   const [err, setErr] = useState('');
   const recRef = useRef<{ stop: () => void } | null>(null);
   const people = [
-    ...state.owners.map(o => ({ id: o.id, name: o.name, isOwner: true })),
-    ...state.workers.map(w => ({ id: w.id, name: w.name, isOwner: false })),
+    ...activeOwners(state).map(o => ({ id: o.id, name: o.name, isOwner: true })),
+    ...activeWorkers(state).map(w => ({ id: w.id, name: w.name, isOwner: false })),
   ];
   const parse = (txt: string) => {
     const d = parseVoiceEntry(txt, people);
@@ -1049,7 +1198,7 @@ function People(c: Ctx) {
             <label className="f">{L.note}</label><input className="input" value={notes} onChange={e => setNotes(e.target.value)} /></>}
           {show === 'site' && <>
             <label className="f">{L.owner}</label><select className="input" value={siteOwner} onChange={e => setSiteOwner(e.target.value)}>
-              <option value="">—</option>{state.owners.map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
+              <option value="">—</option>{activeOwners(state).map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
             <label className="f">{L.contractAmount}</label><input className="input num" inputMode="numeric" value={siteAmount} onChange={e => setSiteAmount(e.target.value)} />
             <label className="f">{L.status}</label><select className="input" value={siteStatus} onChange={e => setSiteStatus(e.target.value as typeof siteStatus)}>
               <option value="active">{L.active}</option><option value="completed">{L.completed}</option></select>
@@ -1086,7 +1235,7 @@ function People(c: Ctx) {
         </div>
       )}
       <h3>{L.owner}</h3>
-      {state.owners.map(o => {
+      {activeOwners(state).map(o => {
         const tot = state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p));
         return <div key={o.id} className="card mb person-card"><Avatar name={o.name} />
           <div className="grow person-main"><b className="person-name" title={o.name}>{o.name}</b><div className="small muted num person-phone">{o.phone || L.noNumber}</div>
@@ -1095,10 +1244,11 @@ function People(c: Ctx) {
               <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.received)))}</div></div>
               <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
             </div></div>
-          <button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button></div>;
+          <span className="row wrap"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button>
+          {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, o.id, o.name, sum(tot.map(x => x.remaining)))}>✕ {L.removePerson}</button>}</span></div>;
       })}
       <h3>{L.worker} / {L.supplier}</h3>
-      {state.workers.map(w => { const led = workerLedger(state, w.id); return (
+      {activeWorkers(state).map(w => { const led = workerLedger(state, w.id); return (
         <div key={w.id} className="card mb person-card"><Avatar name={w.name} />
           <div className="grow person-main"><b className="person-name" title={w.name}>{w.name}</b> <span className="chip">{L[w.type]}</span>
             {w.kind === 'contract' && <span className="chip chip-blue">{L.contractWorker}</span>}
@@ -1111,8 +1261,9 @@ function People(c: Ctx) {
                 : <div className="pay-box pay-box-due"><div className="pay-label">{L.baqaya}</div><div className="pay-amt num">{fmtRs(led.balance)}</div></div>}
             </div>
             <div className="small muted mt">{w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></div></div>
-          <button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button></div>); })}
-      {!state.owners.length && !state.workers.length && <div className="card muted">{L.empty}</div>}
+          <span className="row wrap"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button>
+          {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, w.id, w.name, led.balance)}>✕ {L.removePerson}</button>}</span></div>); })}
+      {!activeOwners(state).length && !activeWorkers(state).length && <div className="card muted">{L.empty}</div>}
     </div>
   );
 }
@@ -1123,6 +1274,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
   const [newRate, setNewRate] = useState(''); const [rateFrom, setRateFrom] = useState(today());
   const [closeFrom, setCloseFrom] = useState(today().slice(0, 8) + '01'); const [closeTo, setCloseTo] = useState(today());
   const [showPay, setShowPay] = useState(false);
+  const [showBackfill, setShowBackfill] = useState(false);
   const [payAmt, setPayAmt] = useState(''); const [payType, setPayType] = useState<'advance' | 'weekly' | 'final' | 'payment'>('weekly');
   const [payDate, setPayDate] = useState(today()); const [payMethod, setPayMethod] = useState('Cash'); const [payNote, setPayNote] = useState('');
   const owner = state.owners.find(o => o.id === personId);
@@ -1164,7 +1316,13 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
   };
   return (
     <div>
-      <button className="btn btn-sm mb" onClick={c.back}>← {L.people}</button>
+      <div className="row wrap mb"><button className="btn btn-sm" onClick={c.back}>← {L.people}</button>
+        {c.role === 'owner' && (owner || w) && !(owner ?? w)?.archived && (
+          <button className="btn btn-sm" onClick={() => removePerson(c, personId, (owner ?? w)!.name,
+            w ? workerLedger(state, w.id).balance : sum(state.projects.filter(p => p.ownerId === owner!.id).map(p => projectTotals(state, p).remaining)),
+            () => c.back())}>✕ {L.removePerson}</button>)}
+        {(owner ?? w)?.archived && <span className="chip chip-red">{L.removePerson}</span>}
+      </div>
       <div className="card mb">
         <div className="row wrap"><Avatar name={(owner ?? w)?.name ?? ''} />
           <div className="grow"><h2>{(owner ?? w)?.name}</h2><div className="muted num small">{(owner ?? w)?.phone || L.noNumber}</div></div></div>
@@ -1182,6 +1340,10 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
           {c.role !== 'viewer' && !showPay && (
             <button className="btn btn-accent btn-pay mt" onClick={() => setShowPay(true)}>+ {L.paisaDein}</button>
           )}
+          {c.role !== 'viewer' && w.kind === 'daily' && w.type !== 'supplier' && !showBackfill && (
+            <button className="btn btn-primary mt" onClick={() => setShowBackfill(true)}><Icon name="check" />{L.backfill}</button>
+          )}
+          {showBackfill && <BackfillPanel c={c} initialWorkerId={w.id} onDone={() => setShowBackfill(false)} />}
           {c.role !== 'viewer' && showPay && (
             <div className="mt">
               <div className="grid2">
@@ -1330,7 +1492,7 @@ function SendQueue(c: Ctx) {
   const [apiBusy, setApiBusy] = useState(false);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const allPeople = [...state.owners.map(o => o.id), ...state.workers.map(w => w.id)];
+  const allPeople = [...activeOwners(state).map(o => o.id), ...activeWorkers(state).map(w => w.id)];
   const generate = () => {
     const td = today(); let ids: string[] = [];
     if (mode === 'today') {

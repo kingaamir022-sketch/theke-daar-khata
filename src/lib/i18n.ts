@@ -61,6 +61,15 @@ const ur = {
   lowStockQty: 'کم ذخیرہ کی حد', payRules: 'تنخواہ کے اصول', item: 'چیز', receivedAmt: 'وصول شدہ',
   kulDiya: 'کل دیا', baqayaDena: 'بقایا دینا ہے', kulKamai: 'کل کمائی', diya: 'دیا', baqaya: 'بقایا',
   baqayaLena: 'بقایا لینا ہے', paisaDein: 'پیسہ دیں',
+  backfill: 'پچھلی حاضری — ایک کلک میں',
+  backfillHint: 'جو بندہ بعد میں شامل ہوا، اس کی پچھلی حاضری ایک ساتھ لگائیں — مستری اور مزدور الگ الگ',
+  backfillCopy: 'دوسروں جیسی (نقل)', backfillRange: 'تاریخیں + حالت', copyFrom: 'کس کی حاضری جیسی؟',
+  skipSunday: 'اتوار چھوڑیں', alreadyThere: 'پہلے سے ہے — نہیں بدلے گا', lockedSkip: 'بند مدت — چھوڑ دیا',
+  noSourceDay: 'اس دن نقل کے لیے حاضری نہیں', applyBackfill: 'ایک کلک میں لگائیں', backfillDone: 'پچھلی حاضری لگ گئی',
+  choosePerson: 'بندہ منتخب کریں', mazdoorHelper: 'مزدور / ہیلپر', dateFrom: 'شروع تاریخ', dateTo: 'آخری تاریخ',
+  newDays: 'نئے دن', backfillPreview: 'پہلے دیکھیں',
+  removePerson: 'بندہ ہٹائیں', removePersonWarn: 'اس بندے کا بقایا ہے — پھر بھی ہٹائیں؟ حساب محفوظ رہے گا، ہٹائی گئی چیزوں سے واپس آ سکتا ہے۔',
+  personRemoved: 'بندہ ہٹا دیا گیا — حساب محفوظ ہے',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -124,5 +133,14 @@ const en: typeof ur = {
   lowStockQty: 'Low-stock limit', payRules: 'Pay rules', item: 'Item', receivedAmt: 'Received',
   kulDiya: 'Total Paid (Kul Diya)', baqayaDena: 'Balance to Pay (Baqaya)', kulKamai: 'Total Earned (Kul Kamai)',
   diya: 'Paid (Diya)', baqaya: 'Balance (Baqaya)', baqayaLena: 'Balance to Receive (Baqaya Lena)', paisaDein: 'Add Payment (Paisa Dein)',
+  backfill: 'Backfill Attendance — One Click (Pichli Haazri)',
+  backfillHint: 'A person added late gets past attendance in one go — Mistri and Mazdoor listed separately',
+  backfillCopy: 'Same as another worker (copy)', backfillRange: 'Date range + status', copyFrom: 'Copy whose attendance?',
+  skipSunday: 'Skip Sundays (Itwaar)', alreadyThere: 'Already there — will not change', lockedSkip: 'Closed period — skipped',
+  noSourceDay: 'No attendance to copy that day', applyBackfill: 'Apply in one click', backfillDone: 'Backfill attendance added',
+  choosePerson: 'Choose person', mazdoorHelper: 'Mazdoor / Helper', dateFrom: 'From date', dateTo: 'To date',
+  newDays: 'New days', backfillPreview: 'Preview first',
+  removePerson: 'Remove Person (Banda Hatayein)', removePersonWarn: 'This person has a balance — remove anyway? History stays safe and they can be restored from Removed items.',
+  personRemoved: 'Person removed — history is safe',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);

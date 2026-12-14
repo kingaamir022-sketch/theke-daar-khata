@@ -4,7 +4,9 @@ export const EXPENSE_CATEGORIES = ['Cement','Steel','Sand','Bricks','Transport',
 export type MsgLang = 'ur' | 'roman' | 'en';
 export type WorkerType = 'mistri' | 'mazdoor' | 'helper' | 'supplier';
 export type AttStatus = 'full' | 'half' | 'absent' | 'overtime' | 'fraction' | 'leave' | 'holiday' | 'weeklyoff' | 'double';
-export interface Owner { id: string; name: string; phone: string; address: string; notes: string; lang: MsgLang }
+export interface Owner { id: string; name: string; phone: string; address: string; notes: string; lang: MsgLang;
+  /** Soft-removed (Banda Hatayein): hidden from lists, ALL history/balance preserved, restorable. Never hard-deleted. */
+  archived?: boolean; archivedAt?: string }
 export interface Project {
   id: string; name: string; ownerId: string; contractAmount: number; startDate: string; status: 'active' | 'completed'; notes: string;
   /** Retention withheld from owner progress payments, % (0 = OFF, default). Released on completion. */
@@ -16,6 +18,8 @@ export interface Worker {
   id: string; name: string; phone: string; type: WorkerType; projectId: string;
   kind: 'daily' | 'contract'; dailyRate: number; overtimeHourRate?: number;
   contractTotal?: number; contractDesc?: string; cnic?: string; notes?: string; lang: MsgLang;
+  /** Soft-removed (Banda Hatayein): hidden from lists/attendance/queue/pay run, history preserved, restorable. */
+  archived?: boolean; archivedAt?: string;
 }
 export interface RateHistory { id: string; workerId: string; rate: number; effectiveFrom: string }
 export interface Attendance {

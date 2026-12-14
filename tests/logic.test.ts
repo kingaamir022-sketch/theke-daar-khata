@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageingReport, applyAttendanceEdit, attendanceAmount, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, dateRange, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, planBackfill, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, voidAttendanceBatch, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
 import { demoState, emptyState } from '../src/lib/store';
 
 describe('attendance amounts (acceptance: mistri 1500)', () => {
@@ -467,5 +467,122 @@ describe('Diya / Baqaya boxes (paid vs balance)', () => {
     expect(led.balance).toBe(3000);
     s.workerPayments.unshift({ id: 'pay2', workerId: ali.id, projectId: ali.projectId, date: '2026-01-01', amount: 4000, type: 'advance', method: 'Easypaisa', note: '', voided: false });
     expect(workerLedger(s, ali.id).balance).toBe(-1000);
+  });
+});
+
+describe('Backfill attendance — Pichli Haazri ek click mein', () => {
+  // 2026-12-07 is Monday, 2026-12-13 is Sunday (verified with date).
+  const setup = () => {
+    const s = emptyState();
+    s.projects = [{ id: 'p1', name: 'Site', ownerId: 'o1', contractAmount: 100000, startDate: '2026-12-01', status: 'active', notes: '' }];
+    s.workers = [
+      { id: 'mistri', name: 'Rashid Mistri', phone: '', type: 'mistri', projectId: 'p1', kind: 'daily', dailyRate: 1500, lang: 'roman' },
+      { id: 'late', name: 'Naya Mazdoor', phone: '', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'roman' },
+    ];
+    s.rateHistory = [
+      { id: 'r1', workerId: 'mistri', rate: 1500, effectiveFrom: '2026-12-01' },
+      { id: 'r2', workerId: 'late', rate: 1000, effectiveFrom: '2026-12-01' },
+    ];
+    return s;
+  };
+  it('date range + Full creates N records at the person rate; skip-Sunday drops Itwaar', () => {
+    const s = setup();
+    const plan = planBackfill(s, { workerId: 'late', from: '2026-12-07', to: '2026-12-13', mode: 'range', status: 'full', skipSundays: true });
+    expect(plan.days.length).toBe(7);
+    expect(plan.skippedSundayCount).toBe(1); // 13 Dec = Sunday
+    expect(plan.createCount).toBe(6);
+    expect(plan.totalAmount).toBe(6000); // 6 × Rs 1,000 (mazdoor rate)
+    const ids = applyBackfillPlan(s, plan);
+    expect(ids.length).toBe(6);
+    expect(workerLedger(s, 'late').earned).toBe(6000);
+    expect(s.attendance.some(a => a.date === '2026-12-13')).toBe(false);
+  });
+  it('copy pattern: statuses copied, amounts at TARGET rate (mistri 1500 → mazdoor 1000)', () => {
+    const s = setup();
+    const src: [string, 'full' | 'half' | 'absent' | 'overtime', number][] = [
+      ['2026-12-07', 'full', 1500], ['2026-12-08', 'half', 750],
+      ['2026-12-09', 'absent', 0], ['2026-12-10', 'overtime', 2063],
+    ];
+    for (const [date, status, amount] of src)
+      s.attendance.push({ id: 'src-' + date, workerId: 'mistri', projectId: 'p1', date, status, overtimeHours: status === 'overtime' ? 2 : undefined, rateUsed: 1500, amount });
+    const plan = planBackfill(s, { workerId: 'late', from: '2026-12-07', to: '2026-12-11', mode: 'copy', sourceWorkerId: 'mistri' });
+    expect(plan.createCount).toBe(4);
+    expect(plan.noSourceCount).toBe(1); // 11 Dec: source has no record
+    expect(plan.days.map(d => d.status)).toEqual(['full', 'half', 'absent', 'overtime', 'full']);
+    // Target amounts at Rs 1,000: 1000 + 500 + 0 + (1000 + 2×188 OT @1.5×) = 2,876
+    expect(plan.days.filter(d => d.action === 'create').map(d => d.amount)).toEqual([1000, 500, 0, 1376]);
+    expect(plan.totalAmount).toBe(2876);
+    applyBackfillPlan(s, plan);
+    expect(workerLedger(s, 'late').earned).toBe(2876);
+    expect(workerLedger(s, 'mistri').earned).toBe(4313); // source untouched
+  });
+  it('existing days are skipped, never overwritten; locked (settlement) dates skipped with count', () => {
+    const s = setup();
+    s.attendance.push({ id: 'old', workerId: 'late', projectId: 'p1', date: '2026-12-08', status: 'half', rateUsed: 1000, amount: 500 });
+    s.settlements.push({ id: 'set1', workerId: 'late', from: '2026-12-10', to: '2026-12-10', closedAt: '2026-12-11', unlocked: false });
+    const plan = planBackfill(s, { workerId: 'late', from: '2026-12-07', to: '2026-12-11', mode: 'range', status: 'full', skipSundays: true });
+    expect(plan.existingCount).toBe(1);
+    expect(plan.lockedCount).toBe(1);
+    expect(plan.createCount).toBe(3);
+    applyBackfillPlan(s, plan);
+    const kept = s.attendance.find(a => a.id === 'old')!;
+    expect(kept.status).toBe('half'); expect(kept.amount).toBe(500); // unchanged
+    expect(s.attendance.some(a => a.workerId === 'late' && a.date === '2026-12-10')).toBe(false);
+    expect(workerLedger(s, 'late').earned).toBe(3500); // 500 old + 3×1000
+  });
+  it('batch Undo voids the whole backfill (never hard-deletes)', () => {
+    const s = setup();
+    const plan = planBackfill(s, { workerId: 'late', from: '2026-12-07', to: '2026-12-11', mode: 'range', status: 'half', skipSundays: false });
+    const ids = applyBackfillPlan(s, plan);
+    expect(ids.length).toBe(5);
+    expect(workerLedger(s, 'late').earned).toBe(2500); // 5 × 500
+    expect(voidAttendanceBatch(s, ids)).toBe(5);
+    expect(workerLedger(s, 'late').earned).toBe(0);
+    expect(s.attendance.filter(a => a.workerId === 'late').length).toBe(5); // still there, voided
+    expect(removedItems(s).filter(i => i.collection === 'attendance').length).toBe(5); // restorable from Removed
+  });
+  it('rate history respected: old dates use the rate in force then', () => {
+    const s = setup();
+    s.rateHistory.push({ id: 'r3', workerId: 'late', rate: 1200, effectiveFrom: '2026-12-10' });
+    s.workers.find(w => w.id === 'late')!.dailyRate = 1200;
+    const plan = planBackfill(s, { workerId: 'late', from: '2026-12-09', to: '2026-12-10', mode: 'range', status: 'full', skipSundays: false });
+    expect(plan.days.map(d => d.amount)).toEqual([1000, 1200]);
+    expect(dateRange('2026-12-10', '2026-12-09').dates).toEqual([]);
+  });
+});
+
+describe('Remove Person (Banda Hatayein) — soft-remove, hisaab mehfooz', () => {
+  it('removed worker hides from active lists + pay run, data/balance intact, restore returns', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.startsWith('Bilal'))!;
+    const before = workerLedger(s, bilal.id);
+    expect(before.earned).toBe(2000); // 4 half days × 500, 1 absent
+    bilal.archived = true; bilal.archivedAt = '2026-12-14T00:00:00.000Z';
+    // Hidden from active lists (people / attendance / send queue all use activeWorkers)
+    expect(activeWorkers(s).some(w => w.id === bilal.id)).toBe(false);
+    // Pay run excludes him
+    const run = buildPayRun(s, bilal.projectId, '2026-01-01', '2027-01-01', 'sat');
+    expect(run.lines.some(l => l.workerId === bilal.id)).toBe(false);
+    // History + balance untouched
+    expect(workerLedger(s, bilal.id)).toEqual(before);
+    expect(s.attendance.filter(a => a.workerId === bilal.id).length).toBe(5);
+    // Appears in Removed section with balance, restorable
+    const removed = removedItems(s).find(i => i.collection === 'workers' && i.id === bilal.id)!;
+    expect(removed.person).toContain('Bilal');
+    expect(removed.amount).toBe(before.balance);
+    bilal.archived = false; bilal.archivedAt = undefined; // restore
+    expect(activeWorkers(s).some(w => w.id === bilal.id)).toBe(true);
+    expect(workerLedger(s, bilal.id).balance).toBe(before.balance);
+    expect(removedItems(s).some(i => i.id === bilal.id)).toBe(false);
+  });
+  it('removed owner hides from active owners, remaining balance preserved in Removed', () => {
+    const s = demoState();
+    const owner = s.owners[0];
+    owner.archived = true; owner.archivedAt = '2026-12-14T00:00:00.000Z';
+    expect(activeOwners(s).length).toBe(0);
+    const removed = removedItems(s).find(i => i.collection === 'owners' && i.id === owner.id)!;
+    expect(removed.amount).toBe(1200000); // 15,00,000 contract − 3,00,000 received
+    owner.archived = false;
+    expect(activeOwners(s).length).toBe(1);
   });
 });
