@@ -59,6 +59,8 @@ const ur = {
   ageing: 'پرانا باقی (Ageing)', oldestUnpaid: 'سب سے پرانی تاریخ', ageDays: 'دن', stock: 'سامان کا ذخیرہ (Stock)',
   stockIn: 'آیا (In)', stockOut: 'گیا (Out)', stockQty: 'موجود مقدار', stockValue: 'ذخیرہ کی قیمت', lowStock: 'کم ذخیرہ!',
   lowStockQty: 'کم ذخیرہ کی حد', payRules: 'تنخواہ کے اصول', item: 'چیز', receivedAmt: 'وصول شدہ',
+  kulDiya: 'کل دیا', baqayaDena: 'بقایا دینا ہے', kulKamai: 'کل کمائی', diya: 'دیا', baqaya: 'بقایا',
+  baqayaLena: 'بقایا لینا ہے', paisaDein: 'پیسہ دیں',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -120,5 +122,7 @@ const en: typeof ur = {
   ageing: 'Ageing (old balances)', oldestUnpaid: 'Oldest unpaid', ageDays: 'Days', stock: 'Material stock',
   stockIn: 'In', stockOut: 'Out', stockQty: 'In stock', stockValue: 'Stock value', lowStock: 'Low stock!',
   lowStockQty: 'Low-stock limit', payRules: 'Pay rules', item: 'Item', receivedAmt: 'Received',
+  kulDiya: 'Total Paid (Kul Diya)', baqayaDena: 'Balance to Pay (Baqaya)', kulKamai: 'Total Earned (Kul Kamai)',
+  diya: 'Paid (Diya)', baqaya: 'Balance (Baqaya)', baqayaLena: 'Balance to Receive (Baqaya Lena)', paisaDein: 'Add Payment (Paisa Dein)',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);

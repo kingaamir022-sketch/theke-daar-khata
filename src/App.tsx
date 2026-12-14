@@ -1090,7 +1090,11 @@ function People(c: Ctx) {
         const tot = state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p));
         return <div key={o.id} className="card mb person-card"><Avatar name={o.name} />
           <div className="grow person-main"><b className="person-name" title={o.name}>{o.name}</b><div className="small muted num person-phone">{o.phone || L.noNumber}</div>
-            <div className="person-stats num"><span>{L.totalContract} <b>{fmtRs(sum(tot.map(x => x.contractTotal)))}</b></span><span>{L.received} <b className="pos">{fmtRs(sum(tot.map(x => x.received)))}</b></span><span>{L.remaining} <b className="neg">{fmtRs(sum(tot.map(x => x.remaining)))}</b></span></div></div>
+            <div className="small muted">{L.totalContract}: <b className="num">{fmtRs(sum(tot.map(x => x.contractTotal)))}</b></div>
+            <div className="person-pay">
+              <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.received)))}</div></div>
+              <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
+            </div></div>
           <button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button></div>;
       })}
       <h3>{L.worker} / {L.supplier}</h3>
@@ -1100,8 +1104,13 @@ function People(c: Ctx) {
             {w.kind === 'contract' && <span className="chip chip-blue">{L.contractWorker}</span>}
             {!w.phone && <span className="chip chip-amber"><Icon name="alert" size={15} />{L.noNumber}</span>}
             <div className="small muted person-sub">{w.kind === 'contract' ? `${L.agreedTotal}: ${fmtRs(w.contractTotal ?? 0)}` : w.type !== 'supplier' ? `${L.dailyRate}: ${fmtRs(w.dailyRate)}` : ''} · {state.projects.find(p => p.id === w.projectId)?.name}</div>
-            <div className="person-stats num"><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span>
-              {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}: {fmtRs(-led.balance)}</span>}</div></div>
+            <div className="person-pay">
+              <div className="pay-box pay-box-paid"><div className="pay-label">{L.diya}</div><div className="pay-amt num">{fmtRs(led.paid)}</div></div>
+              {led.balance < 0
+                ? <div className="pay-box pay-box-advance"><div className="pay-label">{L.advanceGiven}</div><div className="pay-amt num">{fmtRs(-led.balance)}</div></div>
+                : <div className="pay-box pay-box-due"><div className="pay-label">{L.baqaya}</div><div className="pay-amt num">{fmtRs(led.balance)}</div></div>}
+            </div>
+            <div className="small muted mt">{w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></div></div>
           <button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button></div>); })}
       {!state.owners.length && !state.workers.length && <div className="card muted">{L.empty}</div>}
     </div>
@@ -1113,6 +1122,9 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
   const [editId, setEditId] = useState<string | null>(null);
   const [newRate, setNewRate] = useState(''); const [rateFrom, setRateFrom] = useState(today());
   const [closeFrom, setCloseFrom] = useState(today().slice(0, 8) + '01'); const [closeTo, setCloseTo] = useState(today());
+  const [showPay, setShowPay] = useState(false);
+  const [payAmt, setPayAmt] = useState(''); const [payType, setPayType] = useState<'advance' | 'weekly' | 'final' | 'payment'>('weekly');
+  const [payDate, setPayDate] = useState(today()); const [payMethod, setPayMethod] = useState('Cash'); const [payNote, setPayNote] = useState('');
   const owner = state.owners.find(o => o.id === personId);
   const w = state.workers.find(x => x.id === personId);
   const msg = buildMessage(state, personId, today());
@@ -1157,18 +1169,53 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
         <div className="row wrap"><Avatar name={(owner ?? w)?.name ?? ''} />
           <div className="grow"><h2>{(owner ?? w)?.name}</h2><div className="muted num small">{(owner ?? w)?.phone || L.noNumber}</div></div></div>
         {w && (() => { const led = workerLedger(state, w.id); return <>
-          <div className="stat-grid mt">
-            <div><div className="muted small">{w.type === 'supplier' ? L.bought : L.earned}</div><div className="big-num num">{fmtRs(led.earned)}</div></div>
-            <div><div className="muted small">{L.paid}</div><div className="big-num num">{fmtRs(led.paid)}</div></div>
-            <div><div className="muted small">{L.balance}</div><div className={'big-num num ' + (led.balance < 0 ? 'neg' : 'pos')}>{fmtRs(led.balance)}</div>
-              {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}: {fmtRs(-led.balance)}</span>}</div>
+          <div className="pay-boxes mt">
+            <div className="pay-box pay-box-paid"><div className="pay-label">{L.kulDiya}</div><div className="pay-amt num">{fmtRs(led.paid)}</div></div>
+            {led.balance < 0
+              ? <div className="pay-box pay-box-advance"><div className="pay-label">{L.advanceGiven}</div><div className="pay-amt num">{fmtRs(-led.balance)}</div></div>
+              : <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaDena}</div><div className="pay-amt num">{fmtRs(led.balance)}</div></div>}
           </div>
+          <p className="kamai-line">{w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></p>
           <p className="small">{L.full}: {led.fullDays} · {L.half}: {led.halfDays} · {L.absent}: {led.absentDays} · {L.otHours}: {buildLedgerRows(state, w.id).overtimeHours}
             {w.kind === 'daily' && w.type !== 'supplier' && <> · {L.dailyRate}: <b className="num">{fmtRs(w.dailyRate)}</b></>}
             {w.kind === 'contract' && <> · {w.contractDesc}</>}</p>
+          {c.role !== 'viewer' && !showPay && (
+            <button className="btn btn-accent btn-pay mt" onClick={() => setShowPay(true)}>+ {L.paisaDein}</button>
+          )}
+          {c.role !== 'viewer' && showPay && (
+            <div className="mt">
+              <div className="grid2">
+                <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" autoFocus value={payAmt} onChange={e => setPayAmt(e.target.value)} /></div>
+                <div><label className="f">{L.type}</label><select className="input" value={payType} onChange={e => setPayType(e.target.value as typeof payType)}>
+                  <option value="advance">{L.advance}</option><option value="weekly">{L.weekly}</option>
+                  <option value="final">{L.final}</option><option value="payment">{L.paid}</option></select></div>
+                <div><label className="f">{L.date}</label><input className="input num" type="date" value={payDate} onChange={e => setPayDate(e.target.value)} /></div>
+                <div><label className="f">{L.method}</label><select className="input" value={payMethod} onChange={e => setPayMethod(e.target.value)}>
+                  {['Cash', 'Bank', 'Easypaisa', 'JazzCash'].map(m => <option key={m}>{m}</option>)}</select></div>
+                <div><label className="f">{L.note}</label><input className="input" value={payNote} onChange={e => setPayNote(e.target.value)} /></div>
+              </div>
+              {num(payAmt) > Math.max(0, led.balance) && <p><span className="chip chip-amber"><Icon name="alert" size={15} />{L.warningAdvance}</span></p>}
+              <div className="row wrap mt">
+                <button className="btn btn-primary" disabled={!num(payAmt)} onClick={() => {
+                  if (isLocked(state, w.id, payDate)) { c.showToast(L.lockedPeriod); return; }
+                  update(s => s.workerPayments.unshift({ id: uid(), workerId: w.id, projectId: w.projectId, date: payDate, amount: num(payAmt), type: payType, method: payMethod, note: payNote, voided: false }),
+                    'worker-payment', `${w.name} — ${fmtRs(num(payAmt))} (${payType}, ${payMethod})`);
+                  setPayAmt(''); setPayNote(''); setShowPay(false); c.success('✓ ' + L.save);
+                }}>✓ {L.save}</button>
+                <button className="btn" onClick={() => setShowPay(false)}>{L.cancel}</button>
+              </div>
+            </div>
+          )}
         </>; })()}
-        {owner && state.projects.filter(p => p.ownerId === owner.id).map(p => { const tot = projectTotals(state, p); return (
-          <p key={p.id}>{p.name}: {L.totalContract} <b className="num">{fmtRs(tot.contractTotal)}</b> · {L.received} <b className="num pos">{fmtRs(tot.received)}</b> · {L.remaining} <b className="num neg">{fmtRs(tot.remaining)}</b></p>); })}
+        {owner && (() => { const tot = state.projects.filter(p => p.ownerId === owner.id).map(p => projectTotals(state, p)); return <>
+          <div className="pay-boxes mt">
+            <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.received)))}</div></div>
+            <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
+          </div>
+          <p className="kamai-line">{L.totalContract}: <b className="num">{fmtRs(sum(tot.map(x => x.contractTotal)))}</b></p>
+          {state.projects.filter(p => p.ownerId === owner.id).map(p => { const pt = projectTotals(state, p); return (
+            <p key={p.id} className="small">{p.name}: {L.totalContract} <b className="num">{fmtRs(pt.contractTotal)}</b> · {L.received} <b className="num pos">{fmtRs(pt.received)}</b> · {L.remaining} <b className="num neg">{fmtRs(pt.remaining)}</b></p>); })}
+        </>; })()}
         <div className="row wrap mt">
           {msg?.phone && <a className="btn btn-primary" style={{ textDecoration: 'none' }} target="_blank" rel="noreferrer" href={waLink(msg.phone, msg.text)}><Icon name="chat" />WhatsApp {L.statement}</a>}
           <button className="btn" onClick={statement}><Icon name="file" />PDF / {L.printSlip}</button>

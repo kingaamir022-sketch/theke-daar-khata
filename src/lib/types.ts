@@ -26,7 +26,7 @@ export interface Attendance {
   voided?: boolean;
 }
 export interface OwnerPayment { id: string; projectId: string; ownerId: string; date: string; amount: number; method: string; note: string; voided: boolean; photo?: string }
-export interface WorkerPayment { id: string; workerId: string; projectId: string; date: string; amount: number; type: 'advance' | 'weekly' | 'final' | 'payment'; note: string; voided: boolean; payRunId?: string }
+export interface WorkerPayment { id: string; workerId: string; projectId: string; date: string; amount: number; type: 'advance' | 'weekly' | 'final' | 'payment'; note: string; voided: boolean; payRunId?: string; method?: string }
 /** Weekly Pay Run (Hafta): review → approve → pays. Approval locks those days (never paid twice). */
 export interface PayRunLine { workerId: string; earned: number; advanceRecovered: number; net: number; paymentId?: string }
 export interface PayRun {

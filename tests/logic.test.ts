@@ -438,3 +438,34 @@ describe('world-best formulas (Top 10)', () => {
     expect(roll.rows.flatMap(r => r.days.map(d => d.code)).filter(Boolean)).toContain('A');
   });
 });
+
+describe('Diya / Baqaya boxes (paid vs balance)', () => {
+  it('demo mistri Rashid: kamai 7,500, diya 5,000, baqaya 2,500', () => {
+    const s = demoState();
+    const rashid = s.workers.find(w => w.type === 'mistri')!;
+    const led = workerLedger(s, rashid.id);
+    expect(led.earned).toBe(7500);
+    expect(led.paid).toBe(5000);
+    expect(led.balance).toBe(2500);
+  });
+  it('adding a payment from the ledger updates Diya and Baqaya instantly', () => {
+    const s = demoState();
+    const rashid = s.workers.find(w => w.type === 'mistri')!;
+    s.workerPayments.unshift({ id: 'pay1', workerId: rashid.id, projectId: rashid.projectId, date: '2026-01-01', amount: 2500, type: 'weekly', method: 'Cash', note: '', voided: false });
+    const led = workerLedger(s, rashid.id);
+    expect(led.paid).toBe(7500);
+    expect(led.balance).toBe(0);
+    // voiding it (Removed section) restores the baqaya — never hard-deleted
+    s.workerPayments[0].voided = true;
+    expect(workerLedger(s, rashid.id).balance).toBe(2500);
+  });
+  it('overpaying shows negative balance = advance diya', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.startsWith('Ali'))!;
+    const led = workerLedger(s, ali.id); // earned 5,000, advance paid 2,000
+    expect(led.paid).toBe(2000);
+    expect(led.balance).toBe(3000);
+    s.workerPayments.unshift({ id: 'pay2', workerId: ali.id, projectId: ali.projectId, date: '2026-01-01', amount: 4000, type: 'advance', method: 'Easypaisa', note: '', voided: false });
+    expect(workerLedger(s, ali.id).balance).toBe(-1000);
+  });
+});
