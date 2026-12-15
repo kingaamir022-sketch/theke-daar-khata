@@ -18,3 +18,8 @@ desktop/package-lock.json
 android
 *.apk
 desktop/main.js
+
+# signing secrets — NEVER commit
+*.keystore
+*signing-secrets*
+release.keystore

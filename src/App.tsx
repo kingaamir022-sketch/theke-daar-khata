@@ -7,6 +7,7 @@ import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, norm
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
+import { APP_VERSION, checkForUpdate, currentPlatform, shouldAutoCheck, type UpdateInfo } from './lib/version';
 import { Icon, Logo, Avatar } from './icons';
 
 type Tab = 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
@@ -45,7 +46,36 @@ export default function App() {
   const [roleChosen, setRoleChosen] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [ledgerPerson, setLedgerPerson] = useState<string>('');
+  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(() => {
+    try { const raw = localStorage.getItem('tdk-update-info'); return raw ? JSON.parse(raw) as UpdateInfo : null; }
+    catch { return null; }
+  });
+  const [updateDismissed, setUpdateDismissed] = useState(false);
   const saveTimer = useRef<number>(0);
+
+  // Silent update check on launch (throttled to once per 6 hours; offline
+  // or rate-limited simply stays quiet). Cached result shows the banner
+  // instantly on relaunch without waiting for the network.
+  useEffect(() => {
+    try {
+      const dismissed = localStorage.getItem('tdk-update-dismissed');
+      const cached = localStorage.getItem('tdk-update-info');
+      if (dismissed && cached && (JSON.parse(cached) as UpdateInfo).version === dismissed) setUpdateDismissed(true);
+      const last = Number(localStorage.getItem('tdk-last-update-check') || 0);
+      if (!shouldAutoCheck(last)) return;
+      localStorage.setItem('tdk-last-update-check', String(Date.now()));
+      checkForUpdate().then(info => {
+        if (info.status === 'unknown') return;
+        setUpdateInfo(info);
+        try { localStorage.setItem('tdk-update-info', JSON.stringify(info)); } catch { /* storage optional */ }
+        if (info.status === 'update' && info.version !== dismissed) setUpdateDismissed(false);
+      }).catch(() => { /* never error-spam on launch */ });
+    } catch { /* storage unavailable — update check is best-effort */ }
+  }, []);
+  const dismissUpdate = () => {
+    setUpdateDismissed(true);
+    try { if (updateInfo?.version) localStorage.setItem('tdk-update-dismissed', updateInfo.version); } catch { /* optional */ }
+  };
 
   useEffect(() => { loadState().then(s => { const st = s ?? demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); if (!s) saveState(st); }).catch(() => { const st = demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); }); }, []);
   useEffect(() => {
@@ -102,7 +132,7 @@ export default function App() {
     { id: 'report', label: L.report, ico: 'chart' },
   ];
   const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
-  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole };
+  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, updateDismissed, dismissUpdate };
 
   return (
     <div className="layout">
@@ -117,6 +147,7 @@ export default function App() {
         <div className="side-foot">
           <span className="brand-sub"><span className={'status-dot' + (online ? '' : ' off')} />
             {online ? L.online : L.offline}<span className="brand-role"> · {roleLabel}</span></span>
+          <div className="small muted num">Theke Daar Khata v{APP_VERSION}</div>
         </div>
       </aside>
       <main className="main">
@@ -147,6 +178,7 @@ export default function App() {
         {tab === 'settings' && <Settings {...ctx} />}
         {tab === 'quotation' && <QuotationView {...ctx} />}
         </div>
+        <footer className="app-foot"><span className="num">Theke Daar Khata · {L.appVersion} v{APP_VERSION}</span></footer>
       </main>
       <button className="fab fab-desktop" aria-label="quick add" onClick={() => setTab('money')}><Icon name="plus" size={30} /></button>
       <nav className="bottomnav">
@@ -174,7 +206,45 @@ type Ctx = {
   setSiteId: (v: string) => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
   setLedgerPerson: (v: string) => void; ledgerPerson: string; online: boolean; setUnlocked: (v: boolean) => void;
   success: (m?: string) => void; role: Role; setRole: (r: Role) => void;
+  updateInfo: UpdateInfo | null; setUpdateInfo: (i: UpdateInfo | null) => void;
+  updateDismissed: boolean; dismissUpdate: () => void;
 };
+
+/** One-tap update button: instant feedback, second tap ignored while the
+ *  download starts, re-enabled later in case the download failed. */
+function UpdateButton({ info, L, showToast }: { info: UpdateInfo; L: ReturnType<typeof t>; showToast: (m: string) => void }) {
+  const [busy, setBusy] = useState(false);
+  const isWeb = info.platform === 'web' || !info.url;
+  return (
+    <button className="btn btn-accent" disabled={busy} onClick={() => {
+      if (busy) return;
+      setBusy(true);
+      if (isWeb) { location.reload(); return; }
+      window.open(info.url, '_blank', 'noopener');
+      showToast(L.updateDownloading);
+      setTimeout(() => setBusy(false), 12000);
+    }}>
+      <Icon name="download" />{busy ? L.updateDownloading : isWeb ? L.refreshNow : `${L.updateNow} — v${info.version}`}
+    </button>
+  );
+}
+
+function UpdateBanner(c: Ctx) {
+  const { L, updateInfo } = c;
+  if (!updateInfo || updateInfo.status !== 'update') return null;
+  return (
+    <section className="update-banner" role="status">
+      <div className="grow">
+        <b><Icon name="bolt" /> {L.updateAvailable} — <span className="num">v{updateInfo.version}</span></b>
+        <div className="small">{L.updateDataSafe}</div>
+      </div>
+      <div className="row wrap">
+        <UpdateButton info={updateInfo} L={L} showToast={c.showToast} />
+        <button className="btn btn-sm" onClick={c.dismissUpdate}>{L.later}</button>
+      </div>
+    </section>
+  );
+}
 
 function PinScreen({ title, appName, onPin, wrong }: { title: string; appName: string; onPin: (p: string) => Promise<boolean>; wrong: string }) {
   const [pin, setPin] = useState(''); const [err, setErr] = useState('');
@@ -297,6 +367,7 @@ function Home(c: Ctx) {
   const upcoming = state.installments.filter(i => !i.paid && i.dueDate >= td).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   return (
     <div>
+      {c.updateInfo?.status === 'update' && !c.updateDismissed && <UpdateBanner {...c} />}
       <div className="greeting-block">
         <h2 className="greeting">{L.greeting}</h2>
         {state.profile.businessName && <div className="greeting-name">{state.profile.businessName}</div>}
@@ -2024,10 +2095,39 @@ function Settings(c: Ctx) {
   const [rolePin, setRolePin] = useState(''); const [pinRole, setPinRole] = useState<Role>('munshi');
   const [backups, setBackups] = useState<{ key: string; at: string }[]>([]);
   const [syncBusy, setSyncBusy] = useState(false);
+  const [updateChecking, setUpdateChecking] = useState(false);
+  const [updateMsg, setUpdateMsg] = useState('');
   useEffect(() => { listAutoBackups().then(setBackups); }, []);
+  const platform = currentPlatform();
   return (
     <div>
       <h2 className="section-title"><Icon name="settings" size={26} />{L.settings}</h2>
+      <div className="card mb"><h3><Icon name="download" />{L.appUpdate}</h3>
+        <p className="small">{L.appVersion}: <b className="num">v{APP_VERSION}</b>
+          {c.updateInfo?.version && c.updateInfo.status === 'latest' && <> · <span className="chip chip-green">{L.upToDate}</span></>}
+          {c.updateInfo?.status === 'update' && <> · <span className="chip chip-amber">{L.updateAvailable} — <span className="num">v{c.updateInfo.version}</span></span></>}
+        </p>
+        {platform === 'web' && c.updateInfo?.status !== 'update' && <p className="small muted">{L.upToDate} ✓</p>}
+        {updateMsg && <p className="small" role="status">{updateMsg}</p>}
+        <div className="row wrap">
+          {c.updateInfo?.status === 'update'
+            ? <UpdateButton info={c.updateInfo} L={L} showToast={c.showToast} />
+            : <button className="btn btn-primary" disabled={updateChecking} onClick={async () => {
+                if (updateChecking) return;
+                setUpdateChecking(true); setUpdateMsg(L.checkingUpdate);
+                const info = await checkForUpdate(platform);
+                try {
+                  localStorage.setItem('tdk-last-update-check', String(Date.now()));
+                  if (info.status !== 'unknown') localStorage.setItem('tdk-update-info', JSON.stringify(info));
+                } catch { /* storage optional */ }
+                c.setUpdateInfo(info);
+                setUpdateChecking(false);
+                setUpdateMsg(info.status === 'update' ? `${L.updateAvailable} — v${info.version}`
+                  : info.status === 'latest' ? `✓ ${L.upToDate}` : `✗ ${L.updateCheckFailed}`);
+              }}><Icon name="download" />{updateChecking ? L.checkingUpdate : L.updateCheck}</button>}
+        </div>
+        <p className="small muted">{L.updateDataSafe}</p>
+      </div>
       <div className="card mb"><h3>{L.profile}</h3>
         <label className="f">{L.businessName}</label>
         <input className="input" value={state.profile.businessName} onChange={e => update(s => { s.profile.businessName = e.target.value; s.demo = false; })} />

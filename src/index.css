@@ -132,6 +132,12 @@ tr:last-child td{border-bottom:none}
 .demo-strip .grow{color:var(--muted)}
 .demo-strip .btn-sm{min-height:40px}
 @media(max-width:640px){.demo-strip{justify-content:space-between}.demo-strip .grow{display:none}.brand-role{display:none}}
+.update-banner{display:flex;flex-wrap:wrap;align-items:center;gap:.7rem;margin:.2rem 0 1rem;padding:.85rem 1rem;
+  border-radius:18px;border:1.5px solid var(--accent);background:var(--accent-soft);color:var(--text);
+  box-shadow:0 10px 24px -14px rgba(245,158,11,.8)}
+.update-banner .grow{flex:1 1 220px;min-width:0}
+.update-banner .btn{min-height:52px}
+.app-foot{text-align:center;color:var(--muted);font-size:13.5px;padding:1.4rem 0 .6rem}
 .site-chips{display:flex;gap:.55rem;overflow-x:auto;padding:.15rem .1rem .55rem;scrollbar-width:none}
 .site-chips::-webkit-scrollbar{display:none}
 .site-chip{flex:none;min-height:46px;padding:.3rem 1.05rem;border-radius:999px;border:1.5px solid var(--border);

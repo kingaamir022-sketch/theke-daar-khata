@@ -74,6 +74,12 @@ const ur = {
   kulRaqam: 'دہاڑیوں کی کل رقم', kulDiyaGaya: 'کل دیا گیا',
   badliBanda: 'بدلی بندہ؟', badli: 'بدلی', aajGaya: 'آج گیا', asalBanda: 'اصل',
   badliHint: 'آج اس کی جگہ کون گیا؟ خالی چھوڑیں تو خود یہی بندہ — دہاڑی اسی کے کھاتے میں گنی جائے گی',
+  appUpdate: 'ایپ اپڈیٹ', appVersion: 'ایپ ورژن', updateCheck: 'اپڈیٹ چیک کریں',
+  checkingUpdate: 'چیک ہو رہا ہے…', updateAvailable: 'نئی اپڈیٹ آ گئی ہے', updateNow: 'ابھی اپڈیٹ کریں',
+  upToDate: 'آپ تازہ ترین ورژن پر ہیں', updateCheckFailed: 'اپڈیٹ چیک نہیں ہو سکی — انٹرنیٹ چیک کر کے دوبارہ کوشش کریں',
+  updateDataSafe: 'ایک کلک میں نئی ایپ ڈاؤن لوڈ ہوگی اور پرانی کے اوپر لگ جائے گی — آپ کا سارا حساب اور ڈیٹا محفوظ رہے گا، کچھ حذف نہیں ہوگا',
+  updateDownloading: 'ڈاؤن لوڈ شروع ہو گیا — اوپر نوٹیفکیشن دیکھیں، مکمل ہونے پر Install دبائیں',
+  refreshNow: 'تازہ کریں (Refresh)', later: 'بعد میں',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -150,5 +156,11 @@ const en: typeof ur = {
   kulRaqam: 'Total Wage Amount', kulDiyaGaya: 'Total Paid Out',
   badliBanda: 'Substitute (Badli banda)?', badli: 'Badli (substitute)', aajGaya: 'Went today', asalBanda: 'actual',
   badliHint: 'Who went in his place today? Leave empty if he went himself — the dihaadi still counts in his khata',
+  appUpdate: 'App Update', appVersion: 'App version', updateCheck: 'Check for update',
+  checkingUpdate: 'Checking…', updateAvailable: 'A new update is available', updateNow: 'Update now',
+  upToDate: 'You are on the latest version', updateCheckFailed: 'Could not check for update — check internet and try again',
+  updateDataSafe: 'One tap downloads the new app and installs it over the old one — all your khata data stays safe, nothing is deleted',
+  updateDownloading: 'Download started — check the notification, tap Install when it finishes',
+  refreshNow: 'Refresh now', later: 'Later',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);
