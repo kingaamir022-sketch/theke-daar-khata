@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, dateRange, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, planBackfill, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, voidAttendanceBatch, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, budgetVsActual, buildLedgerRows, buildMessage, dihaadiOf, fmtDihaadi, laborTotals, buildPayRun, dateRange, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, planBackfill, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, voidAttendanceBatch, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
 import { demoState, emptyState } from '../src/lib/store';
 
 describe('attendance amounts (acceptance: mistri 1500)', () => {
@@ -584,5 +584,83 @@ describe('Remove Person (Banda Hatayein) — soft-remove, hisaab mehfooz', () =>
     expect(removed.amount).toBe(1200000); // 15,00,000 contract − 3,00,000 received
     owner.archived = false;
     expect(activeOwners(s).length).toBe(1);
+  });
+});
+
+describe('kul dihaadiyan + kul raqam + diya (2026-12-15)', () => {
+  it('dihaadi count: Full=1 Half=½ fraction, OT=1, Double=2, Absent/unpaid leave=0', () => {
+    const mk = (status: string, extra = {}) => ({ status, ...extra }) as never;
+    expect(dihaadiOf(mk('full'))).toBe(1);
+    expect(dihaadiOf(mk('half'))).toBe(0.5);
+    expect(dihaadiOf(mk('fraction', { fraction: 0.25 }))).toBe(0.25);
+    expect(dihaadiOf(mk('overtime', { overtimeHours: 3 }))).toBe(1);
+    expect(dihaadiOf(mk('double'))).toBe(2);
+    expect(dihaadiOf(mk('absent'))).toBe(0);
+    expect(dihaadiOf(mk('leave'))).toBe(0);
+    expect(dihaadiOf(mk('leave'), { leavePaid: true })).toBe(1);
+    expect(fmtDihaadi(12)).toBe('12');
+    expect(fmtDihaadi(2.5)).toBe('2½');
+    expect(fmtDihaadi(0.25)).toBe('¼');
+  });
+  it('demo totals haath ke hisaab se: kul 12 dihaadi, Rs 14,500, diya 7,000, baqaya 7,500', () => {
+    const s = demoState();
+    const t = laborTotals(s);
+    // Rashid mistri 5 full ×1500; Ali 5 full ×1000; Bilal 4 half + 1 absent
+    expect(t.all).toMatchObject({ dihaadi: 12, earned: 14500, paid: 7000, baqaya: 7500, count: 3 });
+    expect(t.mistri).toMatchObject({ dihaadi: 5, earned: 7500, paid: 5000, baqaya: 2500 });
+    expect(t.mazdoor).toMatchObject({ dihaadi: 7, earned: 7000, paid: 2000, baqaya: 5000 });
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    expect(workerLedger(s, bilal.id).dihaadi).toBe(2); // 4 × ½, absent ginti mein nahi
+    expect(buildLedgerRows(s, bilal.id).dihaadi).toBe(2);
+  });
+  it('removed banda aur voided record totals mein shamil nahi', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    s.attendance.find(a => a.workerId === bilal.id && a.status === 'half')!.voided = true;
+    expect(laborTotals(s).all.dihaadi).toBe(11.5);
+    expect(laborTotals(s).all.earned).toBe(14000);
+    bilal.archived = true;
+    const t = laborTotals(s);
+    expect(t.all).toMatchObject({ dihaadi: 10, earned: 12500, paid: 7000, baqaya: 5500, count: 2 });
+    // supplier kabhi shamil nahi (demo cement store Rs 85,000)
+    expect(t.all.earned).not.toBe(12500 + 85000);
+  });
+});
+
+describe('badli banda — jagah par gaya, dihaadi asal ke khate mein (2026-12-15)', () => {
+  it('badli naam lagne se raqam/balance/dihaadi nahi badalti, ledger row mein dikhta hai', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    const before = workerLedger(s, ali.id);
+    const rec = s.attendance.find(a => a.workerId === ali.id)!;
+    rec.substituteName = 'Ahmed (beta)';
+    const after = workerLedger(s, ali.id);
+    expect(after).toMatchObject({ earned: before.earned, paid: before.paid, balance: before.balance, dihaadi: before.dihaadi });
+    const row = buildLedgerRows(s, ali.id).rows.find(r => r.id === rec.id)!;
+    expect(row.substituteName).toBe('Ahmed (beta)');
+    expect(row.earned).toBe(1000); // Ali ke rate par, Ali ke khate mein
+    // substitute ka apna khata nahi banta
+    expect(s.workers.some(w => w.name.includes('Ahmed'))).toBe(false);
+  });
+  it('edit se badli naam badlo/hatao; field na ho to purana naam rehta hai', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    const rec = { ...s.attendance.find(a => a.workerId === ali.id)!, substituteName: 'Ahmed' };
+    expect(applyAttendanceEdit(rec, { status: 'half', substituteName: 'Usman' }).substituteName).toBe('Usman');
+    expect(applyAttendanceEdit(rec, { status: 'half', substituteName: '' }).substituteName).toBeUndefined();
+    expect(applyAttendanceEdit(rec, { status: 'half' }).substituteName).toBe('Ahmed');
+    expect(applyAttendanceEdit(rec, { status: 'half', substituteName: 'Usman' }).amount).toBe(500);
+  });
+  it('WhatsApp message mein badli naam kabhi nahi jata; muster roll par nishan', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    const rec = s.attendance.find(a => a.workerId === ali.id)!;
+    rec.substituteName = 'Ahmed (beta)';
+    const msg = buildMessage(s, ali.id, rec.date)!;
+    expect(msg.text).not.toContain('Ahmed');
+    const roll = musterRoll(s, ali.projectId, rec.date.slice(0, 7));
+    const day = roll.rows.find(r => r.worker.id === ali.id)!.days[Number(rec.date.slice(8)) - 1];
+    expect(day.sub).toBe('Ahmed (beta)');
+    expect(day.code).toBe('P');
   });
 });

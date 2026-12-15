@@ -26,6 +26,11 @@ export interface Attendance {
   id: string; workerId: string; projectId: string; date: string; status: AttStatus;
   fraction?: number; overtimeHours?: number; overtimeHourRate?: number;
   rateUsed: number; amount: number; note?: string;
+  /** Badli banda (substitute) — MAZDOOR/HELPER only: who actually went that day
+   *  in this person's place (e.g. his son). Empty = the person himself (default).
+   *  The dihaadi, rate and balance ALWAYS stay in this person's khata; the
+   *  substitute gets no account of his own. Never sent in WhatsApp messages. */
+  substituteName?: string;
   /** Voided (removed by mistake-correction) — record stays visible, excluded from all totals. Never hard-deleted. */
   voided?: boolean;
 }

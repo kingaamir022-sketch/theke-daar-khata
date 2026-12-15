@@ -70,6 +70,10 @@ const ur = {
   newDays: 'نئے دن', backfillPreview: 'پہلے دیکھیں',
   removePerson: 'بندہ ہٹائیں', removePersonWarn: 'اس بندے کا بقایا ہے — پھر بھی ہٹائیں؟ حساب محفوظ رہے گا، ہٹائی گئی چیزوں سے واپس آ سکتا ہے۔',
   personRemoved: 'بندہ ہٹا دیا گیا — حساب محفوظ ہے',
+  kulDihaadiyan: 'کل دہاڑیاں', dihaadi: 'دہاڑی', mazdoorMistriKul: 'مزدور + مستری کل',
+  kulRaqam: 'دہاڑیوں کی کل رقم', kulDiyaGaya: 'کل دیا گیا',
+  badliBanda: 'بدلی بندہ؟', badli: 'بدلی', aajGaya: 'آج گیا', asalBanda: 'اصل',
+  badliHint: 'آج اس کی جگہ کون گیا؟ خالی چھوڑیں تو خود یہی بندہ — دہاڑی اسی کے کھاتے میں گنی جائے گی',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -142,5 +146,9 @@ const en: typeof ur = {
   newDays: 'New days', backfillPreview: 'Preview first',
   removePerson: 'Remove Person (Banda Hatayein)', removePersonWarn: 'This person has a balance — remove anyway? History stays safe and they can be restored from Removed items.',
   personRemoved: 'Person removed — history is safe',
+  kulDihaadiyan: 'Total Dihaadiyan (days)', dihaadi: 'Dihaadi (days)', mazdoorMistriKul: 'Mazdoor + Mistri Total',
+  kulRaqam: 'Total Wage Amount', kulDiyaGaya: 'Total Paid Out',
+  badliBanda: 'Substitute (Badli banda)?', badli: 'Badli (substitute)', aajGaya: 'Went today', asalBanda: 'actual',
+  badliHint: 'Who went in his place today? Leave empty if he went himself — the dihaadi still counts in his khata',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);

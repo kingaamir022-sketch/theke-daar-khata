@@ -734,3 +734,12 @@ input[type="file"].input::file-selector-button{background:linear-gradient(135deg
   .person-pay .pay-amt{font-size:clamp(14px,4.4vw,18px)}
 }
 .date-bar .input{min-width:150px;flex:1 1 150px}
+
+/* Dihaadi total strip on worker khata (2026-12-15) */
+.dihaadi-strip{display:flex;flex-wrap:wrap;gap:4px 18px;justify-content:space-between;
+  background:linear-gradient(150deg,#ECFDF5,#FFFBEB);border:1.5px solid #A7F3D0;border-radius:14px;
+  padding:10px 14px;font-size:17px;line-height:1.9}
+.dihaadi-strip b{font-size:20px}
+[data-theme="dark"] .dihaadi-strip{background:linear-gradient(150deg,#0B3833,#2A2110);border-color:#14532D}
+.badli-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.badli-row .input{flex:1 1 160px;min-width:0}

@@ -62,6 +62,64 @@ export const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 export const activeWorkers = (state: AppState) => state.workers.filter(w => !w.archived);
 export const activeOwners = (state: AppState) => state.owners.filter(o => !o.archived);
 
+/**
+ * Dihaadi (day-wage) count of ONE attendance record: Full/Overtime = 1,
+ * Half = ½, Fraction = that fraction, Double shift = 2.
+ * Absent = 0; Leave/Holiday/Weekly-off count only when that day is PAID
+ * (setting), otherwise 0. Voided records never reach here (excluded by caller).
+ */
+export function dihaadiOf(a: Attendance, rules?: { leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean }): number {
+  switch (a.status) {
+    case 'full': case 'overtime': return 1;
+    case 'half': return 0.5;
+    case 'fraction': return a.fraction ?? 0;
+    case 'double': return 2;
+    case 'leave': return rules?.leavePaid ? 1 : 0;
+    case 'holiday': return rules?.holidayPaid ? 1 : 0;
+    case 'weeklyoff': return rules?.weeklyOffPaid ? 1 : 0;
+    case 'absent': return 0;
+  }
+}
+
+/** Dihaadi count for display: 12 → "12", 2.5 → "2½", 0.25 → "¼", 1/3 → "⅓". */
+export function fmtDihaadi(n: number): string {
+  const whole = Math.floor(n + 1e-9);
+  const frac = n - whole;
+  const glyph = Math.abs(frac - 0.5) < 0.01 ? '½'
+    : Math.abs(frac - 0.25) < 0.01 ? '¼'
+    : Math.abs(frac - 1 / 3) < 0.01 ? '⅓'
+    : Math.abs(frac - 0.75) < 0.01 ? '¾' : '';
+  if (glyph) return (whole ? String(whole) : '') + glyph;
+  if (frac < 0.01) return String(whole);
+  return (Math.round(n * 100) / 100).toString();
+}
+
+export interface LaborTotal { dihaadi: number; earned: number; paid: number; baqaya: number; otHours: number; count: number }
+/**
+ * Dashboard/Report totals: ALL active daily-wage mistri + mazdoor/helper.
+ * Kul dihaadiyan, dihaadiyon ki kul raqam (earned), jitna ja chuka (paid),
+ * baqaya — with mistri and mazdoor broken out separately.
+ * Removed (archived) people, suppliers, contract workers and voided
+ * attendance/payments are NEVER included.
+ */
+export function laborTotals(state: AppState): { all: LaborTotal; mistri: LaborTotal; mazdoor: LaborTotal } {
+  const mk = (): LaborTotal => ({ dihaadi: 0, earned: 0, paid: 0, baqaya: 0, otHours: 0, count: 0 });
+  const mistri = mk(); const mazdoor = mk();
+  for (const w of activeWorkers(state)) {
+    if (w.kind !== 'daily' || w.type === 'supplier') continue;
+    const led = workerLedger(state, w.id);
+    const t = w.type === 'mistri' ? mistri : mazdoor;
+    t.dihaadi += led.dihaadi; t.earned += led.earned; t.paid += led.paid;
+    t.baqaya += led.balance; t.otHours += led.overtimeHours; t.count += 1;
+  }
+  const all: LaborTotal = {
+    dihaadi: mistri.dihaadi + mazdoor.dihaadi, earned: mistri.earned + mazdoor.earned,
+    paid: mistri.paid + mazdoor.paid, baqaya: mistri.baqaya + mazdoor.baqaya,
+    otHours: mistri.otHours + mazdoor.otHours, count: mistri.count + mazdoor.count,
+  };
+  return { all, mistri, mazdoor };
+}
+
 /** Advance already recovered through approved pay runs (oldest-first recovery). */
 export function advanceRecoveredTotal(state: AppState, workerId: string): number {
   return sum((state.payRuns ?? []).filter(r => r.status === 'approved').flatMap(r => r.lines)
@@ -81,6 +139,8 @@ export function workerLedger(state: AppState, workerId: string) {
   const weeklyOffDays = atts.filter(a => a.status === 'weeklyoff').length;
   const doubleDays = atts.filter(a => a.status === 'double').length;
   const naapEarned = sum((state.naapEntries ?? []).filter(n => n.workerId === workerId && !n.voided).map(n => n.amount));
+  const dihaadi = sum(atts.map(a => dihaadiOf(a, state.settings.payRules)));
+  const overtimeHours = sum(atts.filter(a => a.status === 'overtime').map(a => a.overtimeHours ?? 0));
   let earned: number;
   if (w?.kind === 'contract') earned = w.contractTotal ?? 0;
   else if (w?.type === 'supplier') earned = sum(state.expenses.filter(e => e.supplierId === workerId && !e.voided).map(e => e.amount));
@@ -90,7 +150,7 @@ export function workerLedger(state: AppState, workerId: string) {
   const advanceRecovered = advanceRecoveredTotal(state, workerId);
   const advanceOpen = Math.max(0, advance - advanceRecovered); // still to recover
   const balance = earned - paid; // negative = advance given
-  return { earned, paid, advance, advanceRecovered, advanceOpen, balance, fullDays, halfDays, absentDays, leaveDays, holidayDays, weeklyOffDays, doubleDays, naapEarned, attendanceCount: atts.length };
+  return { earned, paid, advance, advanceRecovered, advanceOpen, balance, fullDays, halfDays, absentDays, leaveDays, holidayDays, weeklyOffDays, doubleDays, naapEarned, dihaadi, overtimeHours, attendanceCount: atts.length };
 }
 
 export type LedgerRowKind = 'attendance' | 'payment' | 'expense' | 'ownerPayment' | 'naap';
@@ -100,9 +160,11 @@ export interface LedgerRow {
   label: string; detail: string; rate: number | null;
   /** Raw amount of this row (shown struck-through when voided). */
   amount: number; earned: number; paid: number; balance: number; voided: boolean;
+  /** Badli banda who actually went that day (mazdoor/helper only); money stays in this khata. */
+  substituteName?: string;
 }
 export interface LedgerTable {
-  rows: LedgerRow[]; earned: number; paid: number; balance: number;
+  rows: LedgerRow[]; earned: number; paid: number; balance: number; dihaadi: number;
   fullDays: number; halfDays: number; absentDays: number; overtimeHours: number;
   leaveDays: number; holidayDays: number; weeklyOffDays: number; doubleDays: number; naapEarned: number;
 }
@@ -122,10 +184,10 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
       const amt = p.voided ? 0 : p.amount; balance += amt;
       return { id: p.id, kind: 'ownerPayment' as const, date: p.date, label: p.method, detail: p.note ?? '', rate: null, amount: p.amount, earned: amt, paid: 0, balance, voided: p.voided };
     });
-    return { rows, earned: balance, paid: 0, balance, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0, leaveDays: 0, holidayDays: 0, weeklyOffDays: 0, doubleDays: 0, naapEarned: 0 };
+    return { rows, earned: balance, paid: 0, balance, dihaadi: 0, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0, leaveDays: 0, holidayDays: 0, weeklyOffDays: 0, doubleDays: 0, naapEarned: 0 };
   }
   const w = state.workers.find(x => x.id === personId);
-  if (!w) return { rows: [], earned: 0, paid: 0, balance: 0, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0, leaveDays: 0, holidayDays: 0, weeklyOffDays: 0, doubleDays: 0, naapEarned: 0 };
+  if (!w) return { rows: [], earned: 0, paid: 0, balance: 0, dihaadi: 0, fullDays: 0, halfDays: 0, absentDays: 0, overtimeHours: 0, leaveDays: 0, holidayDays: 0, weeklyOffDays: 0, doubleDays: 0, naapEarned: 0 };
   const led = workerLedger(state, w.id);
   const overtimeHours = sum(state.attendance.filter(a => a.workerId === w.id && !a.voided && a.status === 'overtime').map(a => a.overtimeHours ?? 0));
   type Ev = { date: string; order: number; row: Omit<LedgerRow, 'balance'> };
@@ -133,7 +195,7 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
   for (const a of state.attendance.filter(a => a.workerId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
     const detail = a.status === 'overtime' ? `+${a.overtimeHours ?? 0}h`
       : a.status === 'fraction' && a.fraction ? `×${a.fraction}` : (a.note ?? '');
-    events.push({ date: a.date, order: 0, row: { id: a.id, kind: 'attendance', date: a.date, label: a.status, detail, rate: a.rateUsed, amount: a.amount, earned: a.voided ? 0 : a.amount, paid: 0, voided: !!a.voided } });
+    events.push({ date: a.date, order: 0, row: { id: a.id, kind: 'attendance', date: a.date, label: a.status, detail, rate: a.rateUsed, amount: a.amount, earned: a.voided ? 0 : a.amount, paid: 0, voided: !!a.voided, substituteName: a.substituteName } });
   }
   for (const e of state.expenses.filter(e => e.supplierId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
     events.push({ date: e.date, order: 1, row: { id: e.id, kind: 'expense', date: e.date, label: e.category, detail: e.note ?? '', rate: null, amount: e.amount, earned: e.voided ? 0 : e.amount, paid: 0, voided: e.voided } });
@@ -150,7 +212,7 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
     balance += ev.row.earned - ev.row.paid;
     return { ...ev.row, balance };
   });
-  return { rows, earned: led.earned, paid: led.paid, balance: led.balance, fullDays: led.fullDays, halfDays: led.halfDays, absentDays: led.absentDays, overtimeHours, leaveDays: led.leaveDays, holidayDays: led.holidayDays, weeklyOffDays: led.weeklyOffDays, doubleDays: led.doubleDays, naapEarned: led.naapEarned };
+  return { rows, earned: led.earned, paid: led.paid, balance: led.balance, dihaadi: led.dihaadi, fullDays: led.fullDays, halfDays: led.halfDays, absentDays: led.absentDays, overtimeHours, leaveDays: led.leaveDays, holidayDays: led.holidayDays, weeklyOffDays: led.weeklyOffDays, doubleDays: led.doubleDays, naapEarned: led.naapEarned };
 }
 
 /**
@@ -159,7 +221,7 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
  * date's amount is recalculated with that date's rate, never today's rate.
  * Editing also revives a voided record (voided=false).
  */
-export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string; otMultiplier?: number; leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean }): Attendance {
+export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string; substituteName?: string; otMultiplier?: number; leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean }): Attendance {
   const amount = attendanceAmount(edit.status, rec.rateUsed, {
     fraction: edit.fraction ?? rec.fraction,
     overtimeHours: edit.overtimeHours ?? rec.overtimeHours ?? 1,
@@ -174,6 +236,9 @@ export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; 
     overtimeHours: edit.status === 'overtime' ? (edit.overtimeHours ?? rec.overtimeHours ?? 1) : undefined,
     overtimeHourRate: edit.status === 'overtime' ? (edit.overtimeHourRate ?? rec.overtimeHourRate) : rec.overtimeHourRate,
     note: edit.note ?? rec.note,
+    // Badli banda: only touched when the edit carries the field; '' clears it
+    // (back to the person himself). Amount/balance never depend on it.
+    substituteName: 'substituteName' in edit ? (edit.substituteName?.trim() || undefined) : rec.substituteName,
     amount,
     voided: false,
   };
@@ -192,7 +257,7 @@ export function removedItems(state: AppState): RemovedItem[] {
   const items: RemovedItem[] = [];
   for (const a of state.attendance.filter(x => x.voided)) {
     const person = nameOf(a.workerId);
-    items.push({ collection: 'attendance', id: a.id, date: a.date, person, label: a.status, detail: a.note ?? '', amount: a.amount, voidedAt: voidedAt(person, a.date) });
+    items.push({ collection: 'attendance', id: a.id, date: a.date, person, label: a.status, detail: [a.substituteName ? `Badli: ${a.substituteName}` : '', a.note ?? ''].filter(Boolean).join(' · '), amount: a.amount, voidedAt: voidedAt(person, a.date) });
   }
   for (const p of state.workerPayments.filter(x => x.voided)) {
     const person = nameOf(p.workerId);
@@ -550,11 +615,11 @@ export function musterRoll(state: AppState, projectId: string, month: string) {
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
   const rows = workers.map(w => {
-    const days: { code: string; ot: number }[] = [];
+    const days: { code: string; ot: number; sub?: string }[] = [];
     for (let d = 1; d <= daysInMonth; d++) {
       const date = `${month}-${String(d).padStart(2, '0')}`;
       const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
-      days.push(rec ? { code: musterCode(rec.status), ot: rec.status === 'overtime' ? (rec.overtimeHours ?? 0) : 0 } : { code: '', ot: 0 });
+      days.push(rec ? { code: musterCode(rec.status), ot: rec.status === 'overtime' ? (rec.overtimeHours ?? 0) : 0, sub: rec.substituteName } : { code: '', ot: 0 });
     }
     const led = workerLedger(state, w.id);
     const earned = sum(state.attendance.filter(a => a.workerId === w.id && !a.voided && a.date.startsWith(month)).map(a => a.amount));

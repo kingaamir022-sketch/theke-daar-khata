@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { uid, today } from './lib/types';
-import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, escHtml, fmtDateWeek, fmtRs, hashPin, isPayRunLocked, musterCode, musterRoll, otHourRate, planBackfill, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode } from './lib/logic';
+import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -249,6 +249,31 @@ function SiteChips({ state, siteId, setSiteId }: Ctx) {
 }
 
 let reminderNotified = false;
+/** Mazdoor + Mistri kul: kul dihaadiyan, dihaadiyon ki kul raqam, kul diya gaya, baqaya.
+ *  Mistri / mazdoor alag line bhi. Removed bande aur voided record shamil nahi. */
+function LaborTotalsCard(c: Ctx) {
+  const { state, L } = c;
+  const t = laborTotals(state);
+  const line = (label: string, x: typeof t.all) => (
+    <div className="small mt"><b>{label}:</b> {L.kulDihaadiyan} <b className="num">{fmtDihaadi(x.dihaadi)}</b>
+      {x.otHours > 0 && <> (+{x.otHours} {L.otHours})</>} · {L.kulRaqam} <b className="num">{fmtRs(x.earned)}</b>
+      {' '}· {L.kulDiyaGaya} <b className="num pos">{fmtRs(x.paid)}</b> · {L.baqaya} <b className={'num ' + (x.baqaya < 0 ? 'neg' : '')}>{fmtRs(x.baqaya)}</b></div>
+  );
+  return (
+    <div className="card mb"><h3><Icon name="people" />{L.mazdoorMistriKul} ({t.all.count})</h3>
+      <div className="stat-grid">
+        <div><div className="muted small">{L.kulDihaadiyan}</div><b className="num big-num">{fmtDihaadi(t.all.dihaadi)}</b>
+          {t.all.otHours > 0 && <div className="small muted num">+{t.all.otHours} {L.otHours}</div>}</div>
+        <div><div className="muted small">{L.kulRaqam}</div><b className="num">{fmtRs(t.all.earned)}</b></div>
+        <div><div className="muted small">{L.kulDiyaGaya}</div><b className="num pos">{fmtRs(t.all.paid)}</b></div>
+        <div><div className="muted small">{L.baqayaDena}</div><b className={'num ' + (t.all.baqaya < 0 ? 'neg' : '')}>{fmtRs(t.all.baqaya)}</b></div>
+      </div>
+      {line(L.mistri, t.mistri)}
+      {line(L.mazdoorHelper, t.mazdoor)}
+    </div>
+  );
+}
+
 function Home(c: Ctx) {
   const { state, L } = c; const td = today();
   useEffect(() => {
@@ -301,6 +326,7 @@ function Home(c: Ctx) {
         <button className="quick-tile" onClick={() => c.setTab('send')}>
           <span className="well well-blue"><Icon name="chat" size={26} /></span><span className="quick-label">{L.sendAll}</span></button>
       </div>
+      <LaborTotalsCard {...c} />
       <div className="card mb"><h3>{L.allSitesTotal} ({state.projects.length} {L.site})</h3>
         <div className="stat-grid">
           <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(multi.contractTotal)}</b></div>
@@ -372,6 +398,7 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
   const [otHours, setOtHours] = useState(String(rec.overtimeHours ?? 1));
   const [otRate, setOtRate] = useState(String(rec.overtimeHourRate ?? Math.round(rec.rateUsed / 8)));
   const [note, setNote] = useState(rec.note ?? '');
+  const [badli, setBadli] = useState(rec.substituteName ?? '');
   const locked = isLocked(c.state, rec.workerId, rec.date);
   const edited = applyAttendanceEdit(rec, {
     status,
@@ -379,6 +406,7 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
     overtimeHours: Number(otHours) || 0,
     overtimeHourRate: Number(otRate) || undefined,
     note,
+    substituteName: worker.type === 'mistri' ? undefined : badli,
     otMultiplier: c.state.settings.payRules.otMultiplier,
     leavePaid: c.state.settings.payRules.leavePaid,
     holidayPaid: c.state.settings.payRules.holidayPaid,
@@ -415,6 +443,13 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
         </>}
         <input className="input grow" placeholder={L.note} value={note} onChange={e => setNote(e.target.value)} />
       </div>
+      {worker.type !== 'mistri' && (
+        <div className="badli-row mt">
+          <label className="small"><b>{L.badliBanda}</b></label>
+          <input className="input" placeholder={L.badliHint} value={badli} onChange={e => setBadli(e.target.value)} />
+          {badli.trim() && <span className="chip chip-amber">{L.aajGaya}: {badli.trim()} ({L.asalBanda}: {worker.name})</span>}
+        </div>
+      )}
       <div className="row wrap mt">
         <button className="btn btn-primary" disabled={badFraction || c.role === 'viewer' || locked} onClick={() => {
           const old = structuredClone(rec);
@@ -629,7 +664,7 @@ function AttendanceView(c: Ctx) {
   const dayTotal = attendanceDayTotal(state, date, site?.id);
   const shift = (days: number) => { const d = new Date(date); d.setDate(d.getDate() + days); setDate(d.toISOString().slice(0, 10)); };
 
-  const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string } = {}) => {
+  const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string; substituteName?: string } = {}) => {
     const w = state.workers.find(x => x.id === workerId)!;
     if (isLocked(state, workerId, date)) { c.showToast( L.lockedPeriod); return; }
     update(s => {
@@ -638,9 +673,14 @@ function AttendanceView(c: Ctx) {
       const pr = s.settings.payRules;
       const otRate = w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier);
       const amount = attendanceAmount(status, rate, { fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours ?? 1, overtimeHourRate: otRate, otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid });
-      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note, voided: false };
+      // Badli banda (mazdoor/helper only): '' clears back to the person himself;
+      // status changes preserve the saved name. Dihaadi stays in w's khata.
+      const sub = w.type === 'mistri' ? undefined
+        : extra.substituteName !== undefined ? (extra.substituteName.trim() || undefined)
+        : existing?.substituteName;
+      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note, substituteName: sub, voided: false };
       if (existing) Object.assign(existing, rec); else s.attendance.push(rec);
-    }, 'attendance', `${w.name} — ${date} — ${status}`);
+    }, 'attendance', `${w.name} — ${date} — ${status}${extra.substituteName?.trim() ? ` — Badli: ${extra.substituteName.trim()}` : ''}`);
   };
   /** Remove a wrongly-marked attendance (void, never hard-delete) with 8s Undo. Owner + Munshi; Viewer is blocked by kindForAction('attendance-void'). */
   const voidAttendance = (workerId: string) => {
@@ -703,7 +743,10 @@ function AttendanceView(c: Ctx) {
               </div>
               <div className="att-amount">{fmtRs(amount)}</div>
             </div>
-            <div className="att-meta num"><span>{L.dailyRate} <b>{fmtRs(rate)}</b></span><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span></div>
+            <div className="att-meta num"><span>{L.dailyRate} <b>{fmtRs(rate)}</b></span><span>{L.kulDihaadiyan} <b>{fmtDihaadi(led.dihaadi)}</b></span><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span></div>
+            {w.type !== 'mistri' && activeRec?.substituteName && (
+              <div className="mt"><span className="chip chip-amber">{L.aajGaya}: {activeRec.substituteName} ({L.asalBanda}: {w.name})</span></div>
+            )}
             {rec?.voided && <div className="mt"><span className="chip chip-red">{L.void}</span> <span className="small muted">{L.removeAtt}</span></div>}
             <div className="att-btns mt">
               {btns.map(b => (
@@ -739,6 +782,21 @@ function AttendanceView(c: Ctx) {
               {rec && <button className="btn btn-sm" disabled={c.role === 'viewer' || locked} onClick={() => setEditId(rec.id)}>✎ {L.editAtt}</button>}
               {activeRec && <button className="btn btn-sm" disabled={c.role === 'viewer' || locked} onClick={() => voidAttendance(w.id)}>✕ {L.removeAtt}</button>}
             </div>
+            {w.type !== 'mistri' && (
+              <div className="badli-row mt">
+                <label className="small" htmlFor={'badli-' + w.id}><b>{L.badliBanda}</b></label>
+                <input id={'badli-' + w.id} className="input" placeholder={L.badliHint} key={w.id + date + (activeRec?.substituteName ?? '')}
+                  defaultValue={activeRec?.substituteName ?? ''} disabled={c.role === 'viewer' || locked || rec?.voided}
+                  onBlur={e => {
+                    const v = e.target.value.trim();
+                    if (v === (activeRec?.substituteName ?? '')) return;
+                    const old = activeRec?.substituteName ?? '';
+                    setStatus(w.id, status ?? 'full', { substituteName: v });
+                    c.showToast(v ? `✓ ${L.badli}: ${v}` : '✓ ' + w.name,
+                      () => setStatus(w.id, status ?? 'full', { substituteName: old }));
+                  }} />
+              </div>
+            )}
             {editId && rec?.id === editId && <AttendanceEditPanel c={c} rec={rec} worker={w} onDone={() => setEditId(null)} />}
           </div>
         );
@@ -1260,7 +1318,8 @@ function People(c: Ctx) {
                 ? <div className="pay-box pay-box-advance"><div className="pay-label">{L.advanceGiven}</div><div className="pay-amt num">{fmtRs(-led.balance)}</div></div>
                 : <div className="pay-box pay-box-due"><div className="pay-label">{L.baqaya}</div><div className="pay-amt num">{fmtRs(led.balance)}</div></div>}
             </div>
-            <div className="small muted mt">{w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></div></div>
+            <div className="small muted mt">{w.kind === 'daily' && w.type !== 'supplier' && <>{L.kulDihaadiyan}: <b className="num">{fmtDihaadi(led.dihaadi)}</b>{led.overtimeHours > 0 && <> (+{led.overtimeHours} {L.otHours})</>} · </>}
+              {w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></div></div>
           <span className="row wrap person-actions"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button>
           {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, w.id, w.name, led.balance)}>✕ {L.removePerson}</button>}</span></div>); })}
       {!activeOwners(state).length && !activeWorkers(state).length && <div className="card muted">{L.empty}</div>}
@@ -1296,9 +1355,9 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
   const ledgerCsv = () => {
     const t = buildLedgerRows(state, personId);
     const name = ((owner ?? w)?.name ?? 'ledger').replace(/[^\w\-]+/g, '-');
-    const rows: (string | number)[][] = [[L.date, L.colDetail, L.colRate, L.colEarned, L.colPaid, L.colBalance, L.void]];
-    for (const r of t.rows) rows.push([r.date, r.label + (r.detail ? ' ' + r.detail : ''), r.rate ?? '', r.voided ? 0 : r.earned, r.voided ? 0 : r.paid, r.balance, r.voided ? 'VOID' : '']);
-    rows.push([L.total, '', '', t.earned, t.paid, t.balance, '']);
+    const rows: (string | number)[][] = [[L.date, L.colDetail, L.badli, L.colRate, L.colEarned, L.colPaid, L.colBalance, L.void]];
+    for (const r of t.rows) rows.push([r.date, r.label + (r.detail ? ' ' + r.detail : ''), r.substituteName ?? '', r.rate ?? '', r.voided ? 0 : r.earned, r.voided ? 0 : r.paid, r.balance, r.voided ? 'VOID' : '']);
+    rows.push([L.total, `${L.kulDihaadiyan}: ${fmtDihaadi(t.dihaadi)}`, '', '', t.earned, t.paid, t.balance, '']);
     download(`ledger-${name}-${today()}.csv`, '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
   };
   const statement = () => {
@@ -1306,7 +1365,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
     let rows = '';
     if (w) {
       rows = state.attendance.filter(a => a.workerId === w.id).sort((a, b) => a.date.localeCompare(b.date))
-        .map(a => `<tr><td>${a.date} · ${weekdayName(a.date, state.settings.lang)}</td><td>${a.status}${a.voided ? ' (VOID)' : ''}</td><td>${fmtRs(a.rateUsed)}</td><td>${a.voided ? '—' : fmtRs(a.amount)}</td></tr>`).join('')
+        .map(a => `<tr><td>${a.date} · ${weekdayName(a.date, state.settings.lang)}</td><td>${a.status}${a.substituteName ? ` (${L.badli}: ${escHtml(a.substituteName)})` : ''}${a.voided ? ' (VOID)' : ''}</td><td>${fmtRs(a.rateUsed)}</td><td>${a.voided ? '—' : fmtRs(a.amount)}</td></tr>`).join('')
         + state.workerPayments.filter(p => p.workerId === w.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
     } else if (owner) {
       rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
@@ -1327,6 +1386,12 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
         <div className="row wrap"><Avatar name={(owner ?? w)?.name ?? ''} />
           <div className="grow"><h2>{(owner ?? w)?.name}</h2><div className="muted num small">{(owner ?? w)?.phone || L.noNumber}</div></div></div>
         {w && (() => { const led = workerLedger(state, w.id); return <>
+          {w.kind === 'daily' && w.type !== 'supplier' && (
+            <div className="dihaadi-strip mt">
+              <span>{L.kulDihaadiyan}: <b className="num">{fmtDihaadi(led.dihaadi)}</b>{led.overtimeHours > 0 && <span className="small"> (+{led.overtimeHours} {L.otHours})</span>}</span>
+              <span>{L.kulRaqam}: <b className="num">{fmtRs(led.earned)}</b></span>
+            </div>
+          )}
           <div className="pay-boxes mt">
             <div className="pay-box pay-box-paid"><div className="pay-label">{L.kulDiya}</div><div className="pay-amt num">{fmtRs(led.paid)}</div></div>
             {led.balance < 0
@@ -1467,6 +1532,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
                 <tr key={r.id} className={r.voided ? 'voided' : ''}>
                   <td className="num">{r.date}<div className="small muted">{weekdayName(r.date, state.settings.lang)}</div></td>
                   <td>{r.kind === 'attendance' ? <span className="chip">{L[r.label as 'full' | 'half' | 'absent' | 'overtime' | 'fraction']}</span> : <b>{r.label}</b>}
+                    {r.substituteName && <div className="mt"><span className="chip chip-amber">{L.badli}: {r.substituteName}</span></div>}
                     {r.detail && <div className="small muted">{r.detail}</div>}</td>
                   <td className="num">{r.rate != null ? fmtRs(r.rate) : '—'}</td>
                   <td className="num">{r.earned ? fmtRs(r.earned) : r.voided && r.amount && r.kind !== 'payment' ? <s>{fmtRs(r.amount)}</s> : '—'}</td>
@@ -1697,8 +1763,9 @@ function MusterRollView(c: Ctx) {
   const print = () => printHtml(L.musterRoll, `<h1>${escHtml(state.profile.businessName || L.app)}</h1>
     <h2>${L.musterRoll} — ${escHtml(site.name)} — ${month}</h2>
     <table><tr><th>${L.name}</th>${Array.from({ length: roll.daysInMonth }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>${L.earned}</th><th>${L.paid}</th><th>${L.balance}</th></tr>
-    ${roll.rows.map(r => `<tr><td>${escHtml(r.worker.name)}</td>${r.days.map(d => `<td>${d.code}${d.ot ? '+' + d.ot + 'h' : ''}</td>`).join('')}<td>${fmtRs(r.earned)}</td><td>${fmtRs(r.paid)}</td><td>${fmtRs(r.balance)}</td></tr>`).join('')}</table>
-    <p>P = ${L.full} · ½ = ${L.half} · A = ${L.absent} · L = ${L.leave} · H = ${L.holiday} · W = ${L.weeklyoff} · D = ${L.double}</p>
+    ${roll.rows.map(r => `<tr><td>${escHtml(r.worker.name)}</td>${r.days.map(d => `<td>${d.code}${d.sub ? '*' : ''}${d.ot ? '+' + d.ot + 'h' : ''}</td>`).join('')}<td>${fmtRs(r.earned)}</td><td>${fmtRs(r.paid)}</td><td>${fmtRs(r.balance)}</td></tr>`).join('')}</table>
+    <p>P = ${L.full} · ½ = ${L.half} · A = ${L.absent} · L = ${L.leave} · H = ${L.holiday} · W = ${L.weeklyoff} · D = ${L.double} · * = ${L.badli}</p>
+    ${roll.rows.flatMap(r => r.days.map((d, i) => d.sub ? `<p>* ${escHtml(r.worker.name)} — ${i + 1} ${month}: ${L.badli} ${escHtml(d.sub)}</p>` : '')).join('')}
     <p style="margin-top:48px">___________________<br>${L.signature}</p>`);
   return (
     <div className="card mb"><h3><Icon name="calendar" />{L.musterRoll}</h3>
@@ -1711,12 +1778,15 @@ function MusterRollView(c: Ctx) {
         </tr></thead><tbody>
           {roll.rows.map(r => (
             <tr key={r.worker.id}><td>{r.worker.name}</td>
-              {r.days.map((d, i) => <td key={i} className="num"><b>{d.code}</b>{d.ot ? <span className="small">+{d.ot}h</span> : ''}</td>)}
+              {r.days.map((d, i) => <td key={i} className="num" title={d.sub ? `${L.badli}: ${d.sub}` : undefined}><b>{d.code}</b>{d.sub && <span className="chip chip-amber" style={{ padding: '0 .35rem' }}>*</span>}{d.ot ? <span className="small">+{d.ot}h</span> : ''}</td>)}
               <td className="num">{fmtRs(r.earned)}</td><td className="num"><b>{fmtRs(r.balance)}</b></td></tr>
           ))}
         </tbody></table></div>
       ) : <p className="muted mt">{L.empty}</p>}
-      <p className="small muted mt">P = {L.full} · ½ = {L.half} · A = {L.absent} · L = {L.leave} · H = {L.holiday} · W = {L.weeklyoff} · D = {L.double}</p>
+      <p className="small muted mt">P = {L.full} · ½ = {L.half} · A = {L.absent} · L = {L.leave} · H = {L.holiday} · W = {L.weeklyoff} · D = {L.double} · * = {L.badli}</p>
+      {roll.rows.flatMap(r => r.days.map((d, i) => d.sub ? (
+        <p key={r.worker.id + i} className="small mt"><span className="chip chip-amber">*</span> {r.worker.name} — <span className="num">{i + 1} {month}</span>: {L.badli} <b>{d.sub}</b></p>
+      ) : null))}
     </div>
   );
 }
@@ -1845,10 +1915,12 @@ function Report(c: Ctx) {
       ['Site', 'Owner', 'Contract', 'Variations', 'Total', 'Received', 'Remaining', 'Labor', 'Material', 'Profit']];
     state.projects.forEach(p => { const tot = projectTotals(state, p); const o = state.owners.find(x => x.id === p.ownerId);
       rows.push([p.name, o?.name ?? '', tot.contractTotal - tot.variations, tot.variations, tot.contractTotal, tot.received, tot.remaining, tot.labor, tot.material, tot.profit]); });
-    rows.push([], ['Person', 'Type', 'Earned/Bought', 'Paid', 'Balance', 'Full days', 'Half days']);
-    state.workers.forEach(w => { const led = workerLedger(state, w.id); rows.push([w.name, w.type, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
-    rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Rate used', 'Amount']);
-    state.attendance.filter(a => !a.voided).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.rateUsed, a.amount]));
+    rows.push([], ['Person', 'Type', 'Dihaadiyan (days)', 'Earned/Bought', 'Paid', 'Balance', 'Full days', 'Half days']);
+    state.workers.forEach(w => { const led = workerLedger(state, w.id); rows.push([w.name, w.type, led.dihaadi, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
+    const lt = laborTotals(state);
+    rows.push(['Mazdoor+Mistri Total', '', lt.all.dihaadi, lt.all.earned, lt.all.paid, lt.all.baqaya, '', '']);
+    rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Badli (substitute)', 'Rate used', 'Amount']);
+    state.attendance.filter(a => !a.voided).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.substituteName ?? '', a.rateUsed, a.amount]));
     download('theke-daar-khata.csv', '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
   };
   const [month, setMonth] = useState(today().slice(0, 7));
@@ -1886,6 +1958,7 @@ function Report(c: Ctx) {
           <div><div className="muted small">{L.toPay}</div><b className="num neg">{fmtRs(multi.toPay)}</b></div>
         </div>
       </div>
+      <LaborTotalsCard {...c} />
       <div className="card mb"><h3>{L.site} — {L.profit}</h3>
         {state.projects.map(p => { const tot = projectTotals(state, p); return (
           <div key={p.id} className="mb"><div className="row wrap"><b className="grow">{p.name}</b>
@@ -1902,13 +1975,13 @@ function Report(c: Ctx) {
       <BudgetView {...c} />
       <StockView {...c} />
       <div className="card mb"><h3>{L.whoOwes}</h3>
-        <div className="table-wrap"><table><thead><tr><th>{L.name}</th><th>{L.earned}</th><th>{L.paid}</th><th>{L.balance}</th></tr></thead><tbody>
+        <div className="table-wrap"><table><thead><tr><th>{L.name}</th><th>{L.kulDihaadiyan}</th><th>{L.earned}</th><th>{L.paid}</th><th>{L.balance}</th></tr></thead><tbody>
           {state.owners.map(o => { const rem = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
-            return <tr key={o.id}><td>{o.name} ({L.owner})</td><td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).contractTotal)))}</td>
+            return <tr key={o.id}><td>{o.name} ({L.owner})</td><td className="num">—</td><td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).contractTotal)))}</td>
               <td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).received)))}</td>
               <td className="num neg"><b>{fmtRs(rem)}</b></td></tr>; })}
           {state.workers.map(w => { const led = workerLedger(state, w.id);
-            return <tr key={w.id}><td>{w.name} ({L[w.type]})</td><td className="num">{fmtRs(led.earned)}</td>
+            return <tr key={w.id}><td>{w.name} ({L[w.type]})</td><td className="num">{w.kind === 'daily' && w.type !== 'supplier' ? fmtDihaadi(led.dihaadi) : '—'}</td><td className="num">{fmtRs(led.earned)}</td>
               <td className="num">{fmtRs(led.paid)}</td><td className={'num ' + (led.balance < 0 ? 'neg' : 'pos')}><b>{fmtRs(led.balance)}</b>
               {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}</span>}</td></tr>; })}
         </tbody></table></div>
