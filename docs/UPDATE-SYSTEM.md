@@ -33,10 +33,14 @@ Is ke baad har update ek click mein oopar lagegi, data safe rahega.
   koi error spam nahi, koi jhooti update nahi.
 - Android `versionName` package.json se, `versionCode` CI run number se
   (hamesha barhta hai, is liye Android update qabool karta hai).
-- Signing: **permanent keystore** GitHub Secrets se
-  (`ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, alias
-  `thekedarkhata`, PKCS12). Secret ghayab ho to build fail ho jata hai —
-  ghalti se per-run key wali APK kabhi ship nahi hogi.
+- Signing: **permanent keystore** AES-256 encrypted repo mein hai
+  (`signing/release.keystore.enc.b64`), CI usay sirf short password
+  secret `ANDROID_KEYSTORE_PASSWORD` se decrypt karta hai (alias
+  `thekedarkhata`, PKCS12). Lamba `ANDROID_KEYSTORE_BASE64` secret ab
+  istemal nahi hota (form mein type karne se corrupt ho gaya tha) — usay
+  GitHub se delete kar sakte hain. Password secret ghayab/ghalat ho to
+  build fail ho jata hai — ghalti se per-run key wali APK kabhi ship
+  nahi hogi.
   Keystore ki backup copy: `~/workspace/theke-daar-khata-release.keystore`
   aur secrets file `~/workspace/theke-daar-khata-signing-secrets.txt`
   (dono chmod 600, kabhi commit nahi karna). **Key kho gayi to update
