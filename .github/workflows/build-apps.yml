@@ -1,5 +1,12 @@
 name: Build Apps (Windows EXE + Android APK)
 
+# Every build also publishes a GitHub Release (tag v<version> from
+# package.json) with the APK + Setup + Portable assets. The app's in-app
+# update check reads releases/latest and offers a one-tap update, so
+# bumping "version" in package.json (+ APP_VERSION in src/lib/version.ts)
+# is what makes users see an update. Re-running the same version refreshes
+# that release's assets in place (no new update prompt).
+
 on:
   workflow_dispatch:
   push:
@@ -11,6 +18,9 @@ on:
 concurrency:
   group: build-apps-${{ github.ref }}
   cancel-in-progress: true
+
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -67,32 +77,47 @@ jobs:
           npx capacitor-assets generate --android
       - name: Sync web app into Android project
         run: npx cap sync android
-      # Release signing: the previous debug APK (debug key) kept hitting the
-      # phone's "unknown apps from this source" loop, so build a proper
-      # release-signed APK instead.
-      # NOTE: the keystore is generated fresh on EVERY run and never committed
-      # or uploaded, so the password below is only useful inside that one run.
-      # Consequence: every release APK has a DIFFERENT signing key, so a
-      # future update APK will NOT install over this one — the user must
-      # uninstall first, then install the new APK (data is lost unless they
-      # export a backup from Settings first).
-      - name: Generate release keystore (ephemeral, per-run)
+      - name: Set Android versionName/versionCode from package.json
         run: |
-          keytool -genkeypair -v \
-            -keystore release.keystore \
-            -alias thekedarkhata \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass theke-daar-khata-ci \
-            -keypass theke-daar-khata-ci \
-            -dname "CN=Theke Daar Khata, OU=Theke Daar Khata, O=Theke Daar Khata, C=PK"
+          VERSION=$(node -p "require('./package.json').version")
+          # versionCode must only ever increase so Android accepts the APK
+          # as an update over the installed app: run number guarantees that.
+          sed -i -E "s/versionCode [0-9]+/versionCode ${{ github.run_number }}/" android/app/build.gradle
+          sed -i -E "s/versionName \"[^\"]*\"/versionName \"$VERSION\"/" android/app/build.gradle
+          grep -E "versionCode|versionName" android/app/build.gradle
+      # PERMANENT signing key from GitHub Secrets (ANDROID_KEYSTORE_BASE64 +
+      # ANDROID_KEYSTORE_PASSWORD, alias thekedarkhata, PKCS12). Same key
+      # every release => updates install OVER the old app, data stays.
+      # Never generate a per-run keystore again: that breaks in-app update
+      # and forces uninstall/reinstall. If the secrets are missing the job
+      # fails loudly instead of silently shipping an un-updatable APK.
+      - name: Restore permanent release keystore from secrets
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret is missing. Set ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD in repo Settings > Secrets and variables > Actions."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > release.keystore
+          ls -l release.keystore
+      - name: Show signing certificate fingerprint (must stay the same every release)
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          keytool -list -v -keystore release.keystore -storetype PKCS12 \
+            -alias thekedarkhata -storepass "$KEYSTORE_PASSWORD" | grep -E "Alias|SHA256|Valid from"
       - name: Build release-signed APK
         working-directory: android
-        run: >
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: >-
           ./gradlew assembleRelease
           -Pandroid.injected.signing.store.file=$GITHUB_WORKSPACE/release.keystore
-          -Pandroid.injected.signing.store.password=theke-daar-khata-ci
+          -Pandroid.injected.signing.store.type=PKCS12
+          -Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD
           -Pandroid.injected.signing.key.alias=thekedarkhata
-          -Pandroid.injected.signing.key.password=theke-daar-khata-ci
+          -Pandroid.injected.signing.key.password=$KEYSTORE_PASSWORD
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk Theke-Daar-Khata-Release.apk
       - name: Upload Android artifact
@@ -101,3 +126,42 @@ jobs:
           name: Theke-Daar-Khata-Android-Release
           path: Theke-Daar-Khata-Release.apk
           if-no-files-found: error
+
+  release:
+    name: Publish GitHub Release (in-app update source)
+    needs: [windows, android]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download Windows artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Theke-Daar-Khata-Windows
+          path: release-assets
+      - name: Download Android artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Theke-Daar-Khata-Android-Release
+          path: release-assets
+      - name: Create or refresh GitHub Release v<version>
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v$VERSION"
+          ls -l release-assets
+          NOTES="Theke Daar Khata $TAG — mobile APK + PC Setup/Portable EXE. App ke andar se ek click mein update ho jata hai, hisaab ka data mehfooz rehta hai."
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG exists — refreshing its assets."
+            gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" release-assets/* \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "Theke Daar Khata $TAG" \
+              --notes "$NOTES" \
+              --target "$GITHUB_SHA"
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json tagName,url,assets \
+            --jq '{tag: .tagName, url: .url, assets: [.assets[].name]}'
