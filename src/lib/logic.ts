@@ -417,6 +417,123 @@ export function voidAttendanceBatch(state: AppState, ids: string[]): number {
   return n;
 }
 
+/* ================= Sab ki Haazri — dashboard one-click batch =================
+ * Dashboard button opens the list of ALL added daily workers (mistri +
+ * mazdoor/helper; removed, contract, supplier, malik never listed). Every
+ * member starts MARKED with Full; the user unmarks whoever should not be
+ * marked and can set each member's own Full/Half/Absent in the same row.
+ * One click saves every marked member. Unmarked members are NEVER touched.
+ * Existing record that day: shown + prefilled, updated in place (rateUsed
+ * of that date preserved, badli banda name preserved). Voided revives.
+ * Any marked member on a settlement/pay-run locked date blocks the WHOLE
+ * batch (nothing saved) with a clear message. Undo restores the exact
+ * previous records (new ones voided, never hard-deleted). */
+
+export type BatchAttStatus = 'full' | 'half' | 'absent';
+export interface BatchAttRow { workerId: string; marked: boolean; status: AttStatus }
+export interface BatchAttPlanRow {
+  workerId: string; name: string; type: Worker['type']; marked: boolean; status: AttStatus;
+  rate: number; amount: number; existingStatus?: AttStatus; existingVoided: boolean;
+  substituteName?: string; locked: boolean;
+}
+export interface BatchAttPlan {
+  date: string; rows: BatchAttPlanRow[];
+  markedCount: number; totalAmount: number; lockedNames: string[];
+}
+
+/** Everyone who can appear in the one-click list: active daily mistri + mazdoor/helper. */
+export const batchAttendanceWorkers = (state: AppState) =>
+  activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier');
+
+/** Default rows for a date: everyone marked; status prefilled from that day's
+ *  saved record (Full/Half/Absent as-is; overtime/leave/etc kept as-is so an
+ *  untouched apply changes nothing), otherwise Full. */
+export function defaultBatchRows(state: AppState, date: string): BatchAttRow[] {
+  return batchAttendanceWorkers(state).map(w => {
+    const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
+    return { workerId: w.id, marked: true, status: rec?.status ?? 'full' };
+  });
+}
+
+export function planBatchAttendance(state: AppState, date: string, rows: BatchAttRow[]): BatchAttPlan {
+  const pr = state.settings.payRules;
+  const planRows: BatchAttPlanRow[] = rows.flatMap(r => {
+    const w = state.workers.find(x => x.id === r.workerId);
+    if (!w || w.archived || w.kind !== 'daily' || w.type === 'supplier') return [];
+    const existing = state.attendance.find(a => a.workerId === w.id && a.date === date);
+    const rate = resolveAttendanceRate(existing, state.rateHistory, w, date);
+    const amount = !r.marked ? 0
+      : existing && !existing.voided && existing.status === r.status ? existing.amount
+      : attendanceAmount(r.status, rate, {
+          fraction: existing?.fraction, overtimeHours: existing?.overtimeHours ?? 1,
+          overtimeHourRate: existing?.overtimeHourRate ?? w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier),
+          otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid,
+        });
+    return [{
+      workerId: w.id, name: w.name, type: w.type, marked: r.marked, status: r.status,
+      rate, amount, existingStatus: existing && !existing.voided ? existing.status : undefined,
+      existingVoided: !!existing?.voided, substituteName: existing?.substituteName,
+      locked: r.marked && isAttendanceLocked(state, w.id, date),
+    }];
+  });
+  return {
+    date, rows: planRows,
+    markedCount: planRows.filter(r => r.marked).length,
+    totalAmount: sum(planRows.map(r => r.amount)),
+    lockedNames: planRows.filter(r => r.locked).map(r => r.name),
+  };
+}
+
+export interface BatchAttSnapshot { id: string; previous: Attendance | null }
+export interface BatchAttResult {
+  ok: boolean; lockedNames: string[]; appliedCount: number; totalAmount: number;
+  snapshot: BatchAttSnapshot[];
+}
+
+/** Apply the batch. Locked marked member → NOTHING is saved (ok=false). */
+export function applyBatchAttendance(state: AppState, date: string, rows: BatchAttRow[]): BatchAttResult {
+  const plan = planBatchAttendance(state, date, rows);
+  if (plan.lockedNames.length) {
+    return { ok: false, lockedNames: plan.lockedNames, appliedCount: 0, totalAmount: 0, snapshot: [] };
+  }
+  const pr = state.settings.payRules;
+  const snapshot: BatchAttSnapshot[] = [];
+  for (const r of plan.rows) {
+    if (!r.marked) continue; // unmarked: bilkul na chhuein
+    const w = state.workers.find(x => x.id === r.workerId)!;
+    const existing = state.attendance.find(a => a.workerId === w.id && a.date === date);
+    snapshot.push({ id: existing?.id ?? '', previous: existing ? structuredClone(existing) : null });
+    const rec: Attendance = {
+      id: existing?.id ?? uid(), workerId: w.id, projectId: w.projectId, date, status: r.status,
+      fraction: r.status === 'fraction' ? existing?.fraction : undefined,
+      overtimeHours: r.status === 'overtime' ? (existing?.overtimeHours ?? 1) : undefined,
+      overtimeHourRate: r.status === 'overtime'
+        ? (existing?.overtimeHourRate ?? w.overtimeHourRate ?? otHourRate(r.rate, pr.otMultiplier))
+        : existing?.overtimeHourRate,
+      rateUsed: r.rate, amount: r.amount,
+      note: existing?.note, substituteName: existing?.substituteName, // badli naam mehfooz
+      voided: false, // voided record revive ho jata hai
+    };
+    if (existing) Object.assign(existing, rec);
+    else { state.attendance.push(rec); snapshot[snapshot.length - 1].id = rec.id; }
+  }
+  return { ok: true, lockedNames: [], appliedCount: snapshot.length, totalAmount: plan.totalAmount, snapshot };
+}
+
+/** Undo the whole batch: created records void (never hard-delete), updated
+ *  records restored to their exact previous state. */
+export function undoBatchAttendance(state: AppState, snapshot: BatchAttSnapshot[]): number {
+  let n = 0;
+  for (const s of snapshot) {
+    const rec = state.attendance.find(a => a.id === s.id);
+    if (!rec) continue;
+    if (s.previous) Object.assign(rec, structuredClone(s.previous));
+    else rec.voided = true;
+    n++;
+  }
+  return n;
+}
+
 /** Retention on owner billing: held = payments × pct% − released (pct 0 = OFF, default). */
 export function retentionFor(state: AppState, project: Project) {
   const pct = project.retentionPct ?? 0;

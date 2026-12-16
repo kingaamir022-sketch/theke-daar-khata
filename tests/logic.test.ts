@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, budgetVsActual, buildLedgerRows, buildMessage, dihaadiOf, fmtDihaadi, laborTotals, buildPayRun, dateRange, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, planBackfill, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, voidAttendanceBatch, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
+import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, batchAttendanceWorkers, budgetVsActual, buildLedgerRows, buildMessage, dihaadiOf, fmtDihaadi, laborTotals, buildPayRun, dateRange, defaultBatchRows, fmtRs, isPayRunLocked, musterRoll, otHourRate, pkGroup, planBackfill, planBatchAttendance, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, undoBatchAttendance, voidAttendanceBatch, weekdayName, weekdayOf, weekRange, fmtDateWeek, roundRs, waLink, waNumber, workerLedger, projectTotals } from '../src/lib/logic';
 import { demoState, emptyState } from '../src/lib/store';
 
 describe('attendance amounts (acceptance: mistri 1500)', () => {
@@ -662,5 +662,94 @@ describe('badli banda — jagah par gaya, dihaadi asal ke khate mein (2026-12-15
     const day = roll.rows.find(r => r.worker.id === ali.id)!.days[Number(rec.date.slice(8)) - 1];
     expect(day.sub).toBe('Ahmed (beta)');
     expect(day.code).toBe('P');
+  });
+});
+
+describe('Sab ki Haazri — dashboard one-click batch', () => {
+  const DATE = '2026-12-16';
+  it('list mein sirf mistri + mazdoor; supplier/contract/removed nahi; sab marked Full default', () => {
+    const s = demoState();
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    s.workers.push({ id: 'ct', name: 'Contract Wala', phone: '', type: 'mazdoor', projectId: bilal.projectId, kind: 'contract', dailyRate: 0, contractTotal: 50000, lang: 'ur' });
+    bilal.archived = true;
+    expect(batchAttendanceWorkers(s).map(w => w.name)).toEqual(['Rashid Mistri (Demo)', 'Ali Mazdoor (Demo)']);
+    const rows = defaultBatchRows(s, DATE);
+    expect(rows.every(r => r.marked && r.status === 'full')).toBe(true);
+  });
+  it('ek click: sirf marked lagein, unmarked bilkul untouched, alag status ki raqam sahi', () => {
+    const s = demoState();
+    const rashid = s.workers.find(w => w.type === 'mistri')!;
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
+    const rows = defaultBatchRows(s, DATE).map(r =>
+      r.workerId === ali.id ? { ...r, status: 'half' as const }
+      : r.workerId === bilal.id ? { ...r, marked: false } : r);
+    const plan = planBatchAttendance(s, DATE, rows);
+    expect(plan.markedCount).toBe(2);
+    expect(plan.totalAmount).toBe(1500 + 500);
+    const res = applyBatchAttendance(s, DATE, rows);
+    expect(res.ok).toBe(true); expect(res.appliedCount).toBe(2);
+    expect(s.attendance.find(a => a.workerId === rashid.id && a.date === DATE)?.amount).toBe(1500);
+    expect(s.attendance.find(a => a.workerId === ali.id && a.date === DATE)?.amount).toBe(500);
+    expect(s.attendance.some(a => a.workerId === bilal.id && a.date === DATE)).toBe(false);
+  });
+  it('Absent alag se: raqam 0 lekin record lagta hai', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    const rows = defaultBatchRows(s, DATE).map(r => r.workerId === ali.id ? { ...r, status: 'absent' as const } : r);
+    applyBatchAttendance(s, DATE, rows);
+    const rec = s.attendance.find(a => a.workerId === ali.id && a.date === DATE)!;
+    expect(rec.status).toBe('absent'); expect(rec.amount).toBe(0);
+  });
+  it('pehle se lagi haazri prefill + update, badli naam aur rateUsed mehfooz', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    s.attendance.push({ id: 'old1', workerId: ali.id, projectId: ali.projectId, date: DATE, status: 'full', rateUsed: 900, amount: 900, substituteName: 'Ahmed (beta)', note: 'purana note' });
+    const rows = defaultBatchRows(s, DATE);
+    expect(rows.find(r => r.workerId === ali.id)?.status).toBe('full');
+    const plan = planBatchAttendance(s, DATE, rows);
+    expect(plan.rows.find(r => r.workerId === ali.id)?.existingStatus).toBe('full');
+    applyBatchAttendance(s, DATE, rows.map(r => r.workerId === ali.id ? { ...r, status: 'half' as const } : r));
+    const rec = s.attendance.find(a => a.id === 'old1')!;
+    expect(rec.status).toBe('half'); expect(rec.amount).toBe(450); // purana rateUsed 900 ka aadha
+    expect(rec.rateUsed).toBe(900);
+    expect(rec.substituteName).toBe('Ahmed (beta)');
+    expect(rec.note).toBe('purana note');
+    expect(s.attendance.filter(a => a.workerId === ali.id && a.date === DATE)).toHaveLength(1);
+  });
+  it('voided record revive ho jata hai', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    s.attendance.push({ id: 'v1', workerId: ali.id, projectId: ali.projectId, date: DATE, status: 'full', rateUsed: 1000, amount: 1000, voided: true });
+    applyBatchAttendance(s, DATE, defaultBatchRows(s, DATE));
+    const rec = s.attendance.find(a => a.id === 'v1')!;
+    expect(rec.voided).toBe(false); expect(rec.amount).toBe(1000);
+  });
+  it('locked date: poora batch ruk jata hai, kuch save nahi hota', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    s.settlements.push({ id: 'st1', workerId: ali.id, from: '2026-12-01', to: '2026-12-31', closedAt: DATE, unlocked: false });
+    const before = s.attendance.length;
+    const res = applyBatchAttendance(s, DATE, defaultBatchRows(s, DATE));
+    expect(res.ok).toBe(false);
+    expect(res.lockedNames).toEqual([ali.name]);
+    expect(s.attendance.length).toBe(before);
+    // Ali unmark kar dein to baqi lag jate hain
+    const res2 = applyBatchAttendance(s, DATE, defaultBatchRows(s, DATE).map(r => r.workerId === ali.id ? { ...r, marked: false } : r));
+    expect(res2.ok).toBe(true); expect(res2.appliedCount).toBe(2);
+  });
+  it('Undo poora batch: naye void, purane wapas exact', () => {
+    const s = demoState();
+    const ali = s.workers.find(w => w.name.includes('Ali'))!;
+    const rashid = s.workers.find(w => w.type === 'mistri')!;
+    s.attendance.push({ id: 'old2', workerId: ali.id, projectId: ali.projectId, date: DATE, status: 'half', rateUsed: 1000, amount: 500, substituteName: 'Ahmed' });
+    const res = applyBatchAttendance(s, DATE, defaultBatchRows(s, DATE).map(r => r.workerId === ali.id ? { ...r, status: 'full' as const } : r));
+    expect(s.attendance.find(a => a.id === 'old2')?.amount).toBe(1000);
+    undoBatchAttendance(s, res.snapshot);
+    const aliRec = s.attendance.find(a => a.id === 'old2')!;
+    expect(aliRec.status).toBe('half'); expect(aliRec.amount).toBe(500); expect(aliRec.substituteName).toBe('Ahmed');
+    const rashidRec = s.attendance.find(a => a.workerId === rashid.id && a.date === DATE)!;
+    expect(rashidRec.voided).toBe(true); // hard-delete kabhi nahi
+    expect(workerLedger(s, rashid.id).earned).toBe(7500);
   });
 });

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { uid, today } from './lib/types';
-import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode } from './lib/logic';
+import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -346,6 +346,7 @@ function LaborTotalsCard(c: Ctx) {
 
 function Home(c: Ctx) {
   const { state, L } = c; const td = today();
+  const [showSabHaazri, setShowSabHaazri] = useState(false);
   useEffect(() => {
     if (reminderNotified) return;
     const r = dueReminders(state, td);
@@ -397,6 +398,9 @@ function Home(c: Ctx) {
         <button className="quick-tile" onClick={() => c.setTab('send')}>
           <span className="well well-blue"><Icon name="chat" size={26} /></span><span className="quick-label">{L.sendAll}</span></button>
       </div>
+      <button className="btn btn-accent sab-haazri-btn" disabled={c.role === 'viewer'} onClick={() => setShowSabHaazri(!showSabHaazri)}>
+        <Icon name="check" size={26} />{L.sabHaazri}</button>
+      {showSabHaazri && <SabHaazriPanel c={c} onDone={() => setShowSabHaazri(false)} />}
       <LaborTotalsCard {...c} />
       <div className="card mb"><h3>{L.allSitesTotal} ({state.projects.length} {L.site})</h3>
         <div className="stat-grid">
@@ -451,6 +455,86 @@ function Home(c: Ctx) {
         {!state.audit.length && <p className="muted">{L.empty}</p>}
       </div>
     </div>
+  );
+}
+
+/** Sab ki Haazri — dashboard one-click: list of ALL added mistri + mazdoor,
+ *  everyone marked by default; unmark whoever should not be marked; each
+ *  member's own Full/Half/Absent in the same row; one click saves all marked. */
+function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
+  const { state, L, update } = c;
+  const [date, setDate] = useState(today());
+  const [rows, setRows] = useState<BatchAttRow[]>(() => defaultBatchRows(state, today()));
+  const plan = planBatchAttendance(state, date, rows);
+  const changeDate = (d: string) => { setDate(d); setRows(defaultBatchRows(state, d)); };
+  const setRow = (workerId: string, patch: Partial<BatchAttRow>) =>
+    setRows(rs => rs.map(r => r.workerId === workerId ? { ...r, ...patch } : r));
+  const statusLabel = (st: AttStatus) => L[st as keyof typeof L] as string ?? st;
+  const apply = () => {
+    if (plan.lockedNames.length) { c.showToast(L.lockedBatch + ': ' + plan.lockedNames.join(', ')); return; }
+    let snapshot: ReturnType<typeof applyBatchAttendance>['snapshot'] = [];
+    let applied = 0;
+    update(s => { const res = applyBatchAttendance(s, date, rows); snapshot = res.snapshot; applied = res.appliedCount; },
+      'attendance-batch', `${date} — ${plan.markedCount} — ${fmtRs(plan.totalAmount)}`);
+    if (!applied) return;
+    onDone();
+    c.showToast(`✓ ${L.sabHaazriDone}: ${applied} · ${fmtRs(plan.totalAmount)}`,
+      () => update(s => { undoBatchAttendance(s, snapshot); }, 'attendance-batch-undo', date));
+  };
+  const group = (title: string, list: typeof plan.rows) => list.length > 0 && (
+    <div key={title}>
+      <h4 className="sab-group">{title} ({list.length})</h4>
+      {list.map(r => (
+        <div key={r.workerId} className={'sab-row' + (r.marked ? '' : ' sab-off')}>
+          <button type="button" role="checkbox" aria-checked={r.marked} aria-label={r.name}
+            className={'sab-check' + (r.marked ? ' on' : '')} disabled={c.role === 'viewer'}
+            onClick={() => setRow(r.workerId, { marked: !r.marked })}>{r.marked ? '✓' : ''}</button>
+          <div className="grow sab-who">
+            <b className="person-name" title={r.name}>{r.name}</b>
+            <div className="small muted num">{L.dailyRate} {fmtRs(r.rate)}
+              {r.existingStatus && <> · <span className="chip chip-blue">{L.alreadyMarked}: {statusLabel(r.existingStatus)}</span></>}
+              {r.existingVoided && <> · <span className="chip chip-red">{L.void}</span></>}
+              {r.substituteName && <> · <span className="chip chip-amber">{L.badli}: {r.substituteName}</span></>}
+              {r.locked && <> · <span className="chip chip-red"><Icon name="lock" size={14} />{L.lockedPeriod}</span></>}
+            </div>
+          </div>
+          <div className="sab-status">
+            {(['full', 'half', 'absent'] as BatchAttStatus[]).map(st => (
+              <button key={st} disabled={c.role === 'viewer' || !r.marked}
+                className={'att-btn sab-btn' + (r.status === st ? ' sel-' + st : '')}
+                onClick={() => setRow(r.workerId, { status: st })}>{st === 'half' ? '½ ' + L.half : L[st]}</button>
+            ))}
+          </div>
+          <b className="num sab-amt">{r.marked ? fmtRs(r.amount) : '—'}</b>
+        </div>
+      ))}
+    </div>
+  );
+  return (
+    <section className="card mb sab-panel">
+      <h3><Icon name="check" />{L.sabHaazri}</h3>
+      <p className="small muted">{L.sabHaazriHint}</p>
+      <div className="date-bar">
+        <input className="input num" type="date" style={{ maxWidth: 210 }} value={date} onChange={e => e.target.value && changeDate(e.target.value)} />
+        <button className="btn btn-sm" onClick={() => changeDate(today())}>{L.today}</button>
+        <span className="chip chip-blue">{fmtDateWeek(date, state.settings.lang)}</span>
+      </div>
+      <div className="row wrap mb">
+        <button className="btn btn-sm" disabled={c.role === 'viewer'} onClick={() => setRows(rs => rs.map(r => ({ ...r, marked: true })))}>✓ {L.markAll}</button>
+        <button className="btn btn-sm" disabled={c.role === 'viewer'} onClick={() => setRows(rs => rs.map(r => ({ ...r, marked: false })))}>✕ {L.unmarkAll}</button>
+      </div>
+      {group(L.mistri, plan.rows.filter(r => r.type === 'mistri'))}
+      {group(L.mazdoorHelper, plan.rows.filter(r => r.type !== 'mistri'))}
+      {!plan.rows.length && <p className="muted">{L.empty} — {L.addWorker} ({L.people})</p>}
+      {plan.lockedNames.length > 0 && <p className="mt"><span className="chip chip-red">{L.lockedBatch}: {plan.lockedNames.join(', ')}</span></p>}
+      <div className="day-total sab-total">
+        <Icon name="wallet" size={24} />
+        <b className="grow">{L.markedCount}: <span className="num">{plan.markedCount}</span> · {L.kulRaqam}</b>
+        <span className="big-num">{fmtRs(plan.totalAmount)}</span>
+      </div>
+      <button className="btn btn-primary sab-apply" disabled={c.role === 'viewer' || !plan.markedCount || plan.lockedNames.length > 0} onClick={apply}>
+        <Icon name="check" size={24} />{L.lagayein} ({plan.markedCount})</button>
+    </section>
   );
 }
 

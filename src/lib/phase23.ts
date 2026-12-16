@@ -18,7 +18,7 @@ export function kindForAction(action?: string): ActionKind {
   if (!action) return 'settings';
   if (action === 'ui-pref') return 'ui-pref';
   if (action === 'role-switch') return 'role-switch';
-  if (action === 'attendance' || action === 'attendance-edit' || action === 'attendance-void' || action === 'attendance-void-undo' || action.startsWith('attendance-backfill')) return 'attendance';
+  if (action === 'attendance' || action === 'attendance-edit' || action === 'attendance-void' || action === 'attendance-void-undo' || action.startsWith('attendance-backfill') || action.startsWith('attendance-batch')) return 'attendance';
   if (action === 'payrun-approve' || action === 'retention-release' || action.startsWith('settlement')) return 'settlement';
   if (action === 'payrun' || action === 'naap' || action === 'stock' || action === 'budget' || action === 'retention') return 'add-entry';
   if (action === 'message' || action === 'message-scheduled') return 'message';

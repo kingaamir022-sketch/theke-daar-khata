@@ -749,3 +749,21 @@ input[type="file"].input::file-selector-button{background:linear-gradient(135deg
 [data-theme="dark"] .dihaadi-strip{background:linear-gradient(150deg,#0B3833,#2A2110);border-color:#14532D}
 .badli-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
 .badli-row .input{flex:1 1 160px;min-width:0}
+
+/* Sab ki Haazri — dashboard one-click batch attendance */
+.sab-haazri-btn{width:100%;min-height:64px;font-size:21px;font-weight:800;border-radius:18px;margin-bottom:16px;
+  display:flex;align-items:center;justify-content:center;gap:.6rem}
+.sab-panel .sab-group{margin:14px 0 8px;font-size:18px;color:var(--primary)}
+.sab-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 10px;border:2px solid var(--border);
+  border-radius:16px;margin-bottom:10px;background:var(--surface)}
+.sab-row.sab-off{opacity:.55}
+.sab-check{flex:0 0 auto;width:52px;height:52px;border-radius:14px;border:3px solid var(--border);
+  background:var(--card);color:#fff;font-size:28px;font-weight:900;line-height:1;cursor:pointer}
+.sab-check.on{background:linear-gradient(135deg,#22C55E,#16A34A);border-color:transparent}
+.sab-who{min-width:130px}
+.sab-status{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;flex:1 1 230px}
+.sab-btn{min-height:52px;font-size:15px;padding:4px 2px}
+.sab-amt{flex:0 0 auto;font-size:17px;min-width:74px;text-align:end}
+.sab-total{position:static;margin-top:14px}
+.sab-apply{width:100%;min-height:64px;font-size:21px;font-weight:800;border-radius:18px;margin-top:12px;
+  display:flex;align-items:center;justify-content:center;gap:.6rem}

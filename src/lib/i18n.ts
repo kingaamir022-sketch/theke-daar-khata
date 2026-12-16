@@ -80,6 +80,10 @@ const ur = {
   updateDataSafe: 'ایک کلک میں نئی ایپ ڈاؤن لوڈ ہوگی اور پرانی کے اوپر لگ جائے گی — آپ کا سارا حساب اور ڈیٹا محفوظ رہے گا، کچھ حذف نہیں ہوگا',
   updateDownloading: 'ڈاؤن لوڈ شروع ہو گیا — اوپر نوٹیفکیشن دیکھیں، مکمل ہونے پر Install دبائیں',
   refreshNow: 'تازہ کریں (Refresh)', later: 'بعد میں',
+  sabHaazri: 'سب کی حاضری — ایک کلک', sabHaazriHint: 'سب بندے نشان زدہ ہیں — جس کی حاضری نہیں لگانی اس کا نشان ہٹا دیں، ہر بندے کی حاضری الگ الگ بھی چن سکتے ہیں',
+  markAll: 'سب نشان لگائیں', unmarkAll: 'سب نشان ہٹائیں', markedCount: 'نشان زدہ بندے',
+  alreadyMarked: 'پہلے سے لگی', lagayein: 'حاضری لگائیں', sabHaazriDone: 'سب کی حاضری لگ گئی',
+  lockedBatch: 'یہ تاریخ بند مدت میں ہے، کچھ محفوظ نہیں ہوا',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -162,5 +166,9 @@ const en: typeof ur = {
   updateDataSafe: 'One tap downloads the new app and installs it over the old one — all your khata data stays safe, nothing is deleted',
   updateDownloading: 'Download started — check the notification, tap Install when it finishes',
   refreshNow: 'Refresh now', later: 'Later',
+  sabHaazri: 'Sab ki Haazri — One Click', sabHaazriHint: 'Everyone is marked — unmark whoever should not be marked, and set each member Full/Half/Absent separately',
+  markAll: 'Mark all', unmarkAll: 'Unmark all', markedCount: 'Marked members',
+  alreadyMarked: 'Already marked', lagayein: 'Lagayein (Save attendance)', sabHaazriDone: 'Attendance saved for all marked',
+  lockedBatch: 'This date is in a closed period — nothing was saved',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);
