@@ -8,8 +8,9 @@ import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loa
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
-import { APP_VERSION, checkForUpdate, currentPlatform, mergeUpdateCheck, sanitizeCachedUpdate, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS, type UpdateInfo } from './lib/version';
+import { APP_VERSION, checkForUpdate, currentPlatform, mergeUpdateCheck, resolveUpdateDownload, sanitizeCachedUpdate, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS, type UpdateInfo } from './lib/version';
 import { canOpenUpdateUrl, chooseInstallFlow } from './lib/installer';
+import { buildExcelBytes, parseExcelRestore } from './lib/excel';
 import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedBackup, loadPinLock, mergeRestoredSecrets, pinLockRemainingMs, registerPinFailure, safeLogoSrc, sanitizeStateForExport, savePinLock, verifyPin } from './lib/security';
 import { Icon, Logo, Avatar } from './icons';
 
@@ -22,6 +23,14 @@ function download(name: string, content: string, type = 'text/plain') {
   a.href = URL.createObjectURL(new Blob([content], { type })); a.download = name; a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
+function downloadBytes(name: string, bytes: Uint8Array, type: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([bytes as BlobPart], { type })); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+const saveExcel = (state: AppState) => downloadBytes(
+  `theke-daar-khata-${today()}.xlsx`, buildExcelBytes(state),
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
 function printHtml(title: string, body: string) {
   // noopener nahi: about:blank par likhna hai, body escaped hai.
   const opened = window.open('', '_blank');
@@ -52,6 +61,8 @@ export default function App() {
   const [tick, setTick] = useState(false);
   const [role, setRole] = useState<Role>('owner');
   const [roleChosen, setRoleChosen] = useState(false);
+  const [loginGateDone, setLoginGateDone] = useState(false);
+  const [authChecked, setAuthChecked] = useState(false);
   const [online, setOnline] = useState(navigator.onLine);
   const [ledgerPerson, setLedgerPerson] = useState<string>('');
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(() => {
@@ -217,6 +228,8 @@ export default function App() {
   useEffect(() => {
     let unsub: (() => void) | undefined;
     watchGmailUser(u => {
+      setAuthChecked(true);
+      if (u) setLoginGateDone(true); // login yaad raha to seedha app (Vexora style)
       const prev = gmailRef.current;
       gmailRef.current = u; setGmailUser(u);
       if (!u) { setSyncPhase('no-login'); setGmailConflict(null); conflictRef.current = false; return; }
@@ -291,6 +304,14 @@ export default function App() {
   const site = state.projects.find(p => p.id === siteId) ?? state.projects[0];
 
   const anyPin = !!(state.settings.rolePins.owner || state.settings.rolePins.munshi || state.settings.rolePins.viewer || state.settings.pinHash);
+  // Vexora-style login screen pehle (user order 2026-12-16): Continue
+  // with Google, kisi bhi Gmail se; baghair login local rasta bhi hai,
+  // maujooda data kabhi zaya nahi hota. Login yaad ho to seedha app.
+  if (!loginGateDone && !gmailUser) {
+    return <LoginScreen L={L} appOwner={appOwnerOf(state)} gmailBusy={gmailBusy}
+      authChecked={authChecked} hasData={hasRealData(state)}
+      onGmailLogin={() => void gmailLogin()} onSkip={() => setLoginGateDone(true)} toast={toast} />;
+  }
   if (anyPin && !unlocked) {
     return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash} appOwner={appOwnerOf(state)} gmailUser={gmailUser} gmailBusy={gmailBusy} onGmailLogin={() => void gmailLogin()} syncPhase={syncPhase}
       onPinUpgraded={(r, h) => setState(prev => {
@@ -413,31 +434,49 @@ type Ctx = {
  *  "Harmful app blocked" kehta tha). Android par pehle Urdu 3-step
  *  guide sheet, phir official APK Chrome mein download — user Chrome
  *  se Open karke Install karta hai. Link official na ho to khulta hi nahi. */
-function UpdateButton({ info, L, showToast }: { info: UpdateInfo; L: ReturnType<typeof t>; showToast: (m: string) => void }) {
+function UpdateButton({ info, L, showToast, applyUpdateInfo }: { info: UpdateInfo; L: ReturnType<typeof t>; showToast: (m: string) => void; applyUpdateInfo: (i: UpdateInfo) => void }) {
   const [busy, setBusy] = useState(false);
   const [guide, setGuide] = useState(false);
-  const isWeb = info.platform === 'web' || !info.url;
+  const [liveInfo, setLiveInfo] = useState(info);
+  const isWeb = liveInfo.platform === 'web' || !liveInfo.url;
 
-  const openDownload = () => {
-    if (!canOpenUpdateUrl(info.url, info.version, info.platform)) {
+  const openDownload = (dl: UpdateInfo) => {
+    if (!canOpenUpdateUrl(dl.url, dl.version, dl.platform)) {
       showToast(L.updateLinkBad); return;
     }
-    setBusy(true);
-    window.open(info.url, '_blank', 'noopener');
+    window.open(dl.url, '_blank', 'noopener');
     showToast(L.installStarting);
-    setTimeout(() => setBusy(false), 8000);
   };
-  const start = () => {
+  // v1.6.2 PC bug fix: click par pehle FRESH check — cached purana
+  // version (masalan chipka hua v1.2.0 banner) kabhi download nahi hoga,
+  // hamesha sab se nayi release ka Setup/APK ayega. Fresh check fail ho
+  // to purana download karne ke bajaye saaf paigham.
+  const start = async (fromGuide = false) => {
     if (busy) return;
-    if (isWeb) { setBusy(true); location.reload(); return; }
-    const flow = chooseInstallFlow({ platform: info.platform, hasUrl: !!info.url });
-    if (flow === 'browser-guide') { setGuide(true); return; }
-    openDownload();
+    if (liveInfo.platform === 'web') { setBusy(true); location.reload(); return; }
+    setBusy(true);
+    try {
+      showToast(L.checkingUpdate);
+      const fresh = await checkForUpdate(liveInfo.platform);
+      const decision = resolveUpdateDownload(liveInfo, fresh);
+      if (decision.action === 'check-failed') { showToast(L.updateCheckFailed); return; }
+      applyUpdateInfo(fresh);
+      setLiveInfo(decision.info);
+      if (decision.action === 'already-latest') { showToast(`✓ ${L.upToDate} — v${APP_VERSION}`); return; }
+      const dl = decision.info;
+      if (!dl.url) { location.reload(); return; }
+      const flow = chooseInstallFlow({ platform: dl.platform, hasUrl: !!dl.url });
+      if (flow === 'browser-guide' && !fromGuide) { setGuide(true); return; }
+      setGuide(false);
+      openDownload(dl);
+    } finally {
+      setTimeout(() => setBusy(false), 1500);
+    }
   };
   return (
     <>
-      <button className="btn btn-accent" disabled={busy} onClick={start}>
-        <Icon name="download" />{busy ? L.installStarting : isWeb ? L.refreshNow : `${L.updateNow} — v${info.version}`}
+      <button className="btn btn-accent" disabled={busy} onClick={() => void start()}>
+        <Icon name="download" />{busy ? L.checkingUpdate : isWeb ? L.refreshNow : `${L.updateNow} — v${liveInfo.version}`}
       </button>
       {guide && (
         <div className="sheet-overlay" role="dialog" aria-modal="true" onClick={() => setGuide(false)}>
@@ -446,8 +485,8 @@ function UpdateButton({ info, L, showToast }: { info: UpdateInfo; L: ReturnType<
             <p>{L.installGuideBody}</p>
             <p className="small muted">{L.playProtectNote}</p>
             <div className="row wrap mt">
-              <button className="btn btn-accent" disabled={busy} onClick={() => { setGuide(false); openDownload(); }}>
-                <Icon name="download" />{L.downloadInChrome} — v{info.version}</button>
+              <button className="btn btn-accent" disabled={busy} onClick={() => void start(true)}>
+                <Icon name="download" />{L.downloadInChrome} — v{liveInfo.version}</button>
               <button className="btn" onClick={() => setGuide(false)}>{L.close}</button>
             </div>
           </div>
@@ -467,7 +506,7 @@ function UpdateBanner(c: Ctx) {
         <div className="small">{L.updateDataSafe}</div>
       </div>
       <div className="row wrap">
-        <UpdateButton info={updateInfo} L={L} showToast={c.showToast} />
+        <UpdateButton info={updateInfo} L={L} showToast={c.showToast} applyUpdateInfo={c.applyUpdateInfo} />
         <button className="btn btn-sm" onClick={c.dismissUpdate}>{L.later}</button>
       </div>
     </section>
@@ -509,6 +548,37 @@ function PinScreen({ title, appName, onPin, wrong, L }: {
           <button key={i} disabled={!k || locked} onClick={() => press(k)}>{k}</button>
         ))}
       </div>
+    </div>
+  );
+}
+
+function LoginScreen({ L, appOwner, gmailBusy, authChecked, hasData, onGmailLogin, onSkip, toast }: {
+  L: ReturnType<typeof t>; appOwner: { name: string; email: string };
+  gmailBusy: boolean; authChecked: boolean; hasData: boolean;
+  onGmailLogin: () => void; onSkip: () => void; toast: string;
+}) {
+  return (
+    <div className="login-screen">
+      <div className="login-card">
+        <Logo size={84} />
+        <h1>{L.app}</h1>
+        <p className="login-welcome">{L.loginWelcome}</p>
+        <div className="owner-login" role="status">
+          <span className="owner-crown"><Icon name="crown" size={26} /></span>
+          <div className="grow">
+            <div className="owner-login-name">{appOwner.name} <span className="chip chip-amber">{L.ownerBadge}</span></div>
+            <div className="small muted num" dir="ltr">{appOwner.email}</div>
+          </div>
+        </div>
+        <button className="btn gmail-btn gmail-btn-big login-google" disabled={gmailBusy} onClick={onGmailLogin}>
+          <GoogleG size={26} />{gmailBusy ? L.gmailSyncing : L.gmailLoginBtn}</button>
+        <p className="small muted">{L.loginAnyGmail}</p>
+        {!authChecked && <p className="small muted">{L.loginChecking}</p>}
+        <button className="btn btn-primary login-skip" onClick={onSkip}>{L.loginSkipLocal}</button>
+        <p className="small muted">{L.loginDataSafe}{hasData ? ' ✓' : ''}</p>
+        <p className="small muted num">Theke Daar Khata · {L.appVersion} v{APP_VERSION}</p>
+      </div>
+      {toast && <div className="toast">{toast}</div>}
     </div>
   );
 }
@@ -2431,6 +2501,7 @@ function Report(c: Ctx) {
               {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}</span>}</td></tr>; })}
         </tbody></table></div>
         <div className="row wrap mt">
+          <button className="btn btn-accent" onClick={() => { saveExcel(state); c.showToast('✓ ' + L.excelSaved); }}><Icon name="download" />{L.excelSave}</button>
           <button className="btn btn-primary" onClick={exportCsv}><Icon name="download" />{L.exportCsv}</button>
           <button className="btn" onClick={() => { if (confirm(L.backupWarning)) download('theke-daar-khata-backup.json', JSON.stringify(sanitizeStateForExport(state), null, 2), 'application/json'); }}><Icon name="download" />JSON {L.backup}</button>
           <button className="btn" onClick={() => printHtml(L.report, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${L.report} — ${month}</h2>
@@ -2627,7 +2698,7 @@ function Settings(c: Ctx) {
       <OwnerCard {...c} />
       <GmailCard {...c} />
       <div className="card mb"><h3><Icon name="download" />{L.appUpdate}</h3>
-        <p className="small">{L.appVersion}: <b className="num">v{APP_VERSION}</b>
+        <p style={{ fontSize: 20 }}>{L.appVersion}: <b className="num" style={{ fontSize: 26 }}>v{APP_VERSION}</b>
           {c.updateInfo?.version && c.updateInfo.status === 'latest' && <> · <span className="chip chip-green">{L.upToDate}</span></>}
           {c.updateInfo?.status === 'update' && <> · <span className="chip chip-amber">{L.updateAvailable} — <span className="num">v{c.updateInfo.version}</span></span></>}
         </p>
@@ -2635,7 +2706,7 @@ function Settings(c: Ctx) {
         <p className="small muted">{L.firstInstallGuide}</p>
         {updateMsg && <p className="small" role="status">{updateMsg}</p>}
         <div className="row wrap">
-          {c.updateInfo?.status === 'update' && <UpdateButton info={c.updateInfo} L={L} showToast={c.showToast} />}
+          {c.updateInfo?.status === 'update' && <UpdateButton info={c.updateInfo} L={L} showToast={c.showToast} applyUpdateInfo={c.applyUpdateInfo} />}
           <button className="btn btn-primary" disabled={updateChecking} onClick={async () => {
             if (updateChecking) return;
             setUpdateChecking(true); setUpdateMsg(L.checkingUpdate);
@@ -2803,6 +2874,18 @@ function Settings(c: Ctx) {
                 const merged = mergeRestoredSecrets(state, normalizeState(parsed));
                 update(s => Object.assign(s, merged), 'restore', 'JSON backup restored'); c.showToast('✓ ' + L.restore); }
                 catch { c.showToast('✗ JSON'); } });
+            }} /></label>
+          <button className="btn btn-accent" onClick={() => { saveExcel(state); c.showToast('✓ ' + L.excelSaved); }}><Icon name="download" />{L.excelSave}</button>
+          <label className="btn" style={{ display: 'inline-flex', alignItems: 'center' }}><Icon name="upload" />{L.excelImport}
+            <input type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" style={{ display: 'none' }} onChange={e => {
+              const f = e.target.files?.[0]; if (!f) return;
+              f.arrayBuffer().then(async buf => {
+                const restored = await parseExcelRestore(new Uint8Array(buf));
+                if (!restored || !confirm(L.restore + ' — Excel?')) { if (!restored) c.showToast('✗ ' + L.excelBad); return; }
+                const merged = mergeRestoredSecrets(state, restored);
+                update(s2 => Object.assign(s2, merged), 'restore', 'Excel backup restored');
+                c.showToast('✓ ' + L.restore);
+              }).catch(() => c.showToast('✗ ' + L.excelBad));
             }} /></label>
           <button className="btn" onClick={() => { if (confirm('Demo?')) { const d = demoState(); d.settings = state.settings; d.appOwner = state.appOwner; update(s => Object.assign(s, d), 'demo-seed', 'Demo data reloaded'); } }}>Demo data</button>
           <button className="btn btn-danger" onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; e.appOwner = state.appOwner; update(s => Object.assign(s, e), 'clear', 'All data cleared'); c.setSiteId(''); } }}>{L.clearDemo}</button>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildCloudDoc, decideSync, hasRealData, parseCloudDoc, type CloudDoc } from '../src/lib/gmailSync';
+import { buildCloudDoc, cloudDocPath, decideSync, GOOGLE_PROVIDER_PARAMS, hasRealData, parseCloudDoc, type CloudDoc } from '../src/lib/gmailSync';
 import { demoState, emptyState } from '../src/lib/store';
 import type { AppState } from '../src/lib/types';
 
@@ -71,5 +71,18 @@ describe('Cloud doc: secrets kabhi nahi, hisaab poora', () => {
     s.sitePhotos = [{ id: 'p1', projectId: 'x', date: '2026-12-17', caption: '', photo: 'data:image/jpeg;base64,' + 'A'.repeat(1_100_000) }];
     const built = buildCloudDoc(s, 'PC app', '1.6.0');
     expect('error' in built).toBe(true);
+  });
+});
+
+describe('koi bhi Gmail login — owner tak mehdood nahi (v1.6.2)', () => {
+  it('provider par domain rok (hd) ya ek Gmail fix (login_hint) nahi', () => {
+    expect(GOOGLE_PROVIDER_PARAMS.hd).toBeUndefined();
+    expect(GOOGLE_PROVIDER_PARAMS.login_hint).toBeUndefined();
+    expect(GOOGLE_PROVIDER_PARAMS.prompt).toBe('select_account');
+  });
+  it('har Gmail (uid) ka data alag users/{uid} doc mein', () => {
+    expect(cloudDocPath('uid-aamir')).toBe('users/uid-aamir/state/main');
+    expect(cloudDocPath('uid-doosra-banda')).toBe('users/uid-doosra-banda/state/main');
+    expect(cloudDocPath('uid-aamir')).not.toBe(cloudDocPath('uid-doosra-banda'));
   });
 });

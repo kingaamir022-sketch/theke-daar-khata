@@ -35,6 +35,24 @@ export const FIREBASE_CONFIG = {
 export const MAX_CLOUD_BYTES = 950_000;
 
 export interface GmailUser { uid: string; email: string; name: string; photo: string }
+
+/**
+ * Koi bhi Gmail login ho sakti hai — owner Gmail tak mehdood NAHI
+ * (user dobara tasdeeq 2026-12-16). Provider par na 'hd' (domain rok)
+ * hai na 'login_hint' (ek Gmail fix) — sirf account chunne ka prompt,
+ * taake har banda apni Gmail chune. Har Gmail ka data us ke apne
+ * users/{uid}/state/main mein alag/private; doosri device par usi
+ * Gmail login se wahi data aata hai.
+ */
+export const GOOGLE_PROVIDER_PARAMS: Record<string, string> = { prompt: 'select_account' };
+
+/** Har Gmail (uid) ka apna alag cloud doc rasta. */
+export function cloudDocPath(uid: string): string {
+  return `users/${uid}/state/main`;
+}
+
+/** PC app se Gmail login ke liye online link (browser mein khulta hai). */
+export const ONLINE_APP_URL = 'https://kingaamir022-sketch.github.io/theke-daar-khata/';
 export type SyncPhase = 'no-login' | 'syncing' | 'synced' | 'waiting-net' | 'conflict' | 'error';
 export interface CloudDoc { stateJson: string; updatedAt: string; device: string; appVersion: string }
 
@@ -158,11 +176,16 @@ export async function watchGmailUser(cb: (u: GmailUser | null) => void): Promise
  */
 export async function signInWithGmail(): Promise<void> {
   if (location.protocol === 'file:') {
-    throw new Error('PC app ke andar Gmail login nahi khulta — online link (kingaamir022-sketch.github.io/theke-daar-khata) par login karke wahi data milega, ya phone app se login karein.');
+    // PC (Electron) app ke andar Google login wapas nahi aa sakta.
+    // Best mumkin tareeqa: online link default browser mein khol do —
+    // wahan kisi bhi Gmail se login karke usi Gmail ka data milega.
+    // Saaf baat: PC app ka local hisaab us se khud sync NAHI hoga.
+    try { window.open(ONLINE_APP_URL, '_blank', 'noopener'); } catch { /* browser na khule to paigham hi kaafi */ }
+    throw new Error('Online link browser mein khul gaya hai — wahan apni Gmail se login karke wahi data milega. PC app ke andar Gmail login nahi hota, aur PC app ka local hisaab online se khud sync nahi hoga.');
   }
   const { auth } = await fb();
   const provider = new GoogleAuthProvider();
-  provider.setCustomParameters({ prompt: 'select_account' });
+  provider.setCustomParameters(GOOGLE_PROVIDER_PARAMS);
   try {
     await signInWithPopup(auth, provider);
   } catch (e) {
@@ -186,7 +209,7 @@ export async function signOutGmail(): Promise<void> {
 
 async function stateDocRef(uid: string) {
   const { db } = await fb();
-  return doc(db, 'users', uid, 'state', 'main');
+  return doc(db, cloudDocPath(uid));
 }
 
 export async function fetchCloudDoc(uid: string): Promise<CloudDoc | null> {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 import {
   APP_VERSION, checkForUpdate, compareVersions, detectPlatform, evaluateRelease,
-  isNewerVersion, mergeUpdateCheck, parseVersion, pickAsset, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS,
+  isNewerVersion, mergeUpdateCheck, parseVersion, pickAsset, resolveUpdateDownload, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS,
 } from '../src/lib/version';
 
 const DL = 'https://github.com/kingaamir022-sketch/theke-daar-khata/releases/download/v1.2.0';
@@ -158,5 +158,36 @@ describe('update ke baad banner hat jaye (user rule 2026-12-16)', () => {
   it('"Baad mein" dismiss sirf usi version ke liye', () => {
     expect(shouldShowUpdateBanner(upd('1.4.0'), '1.4.0', '1.3.0')).toBe(false);
     expect(shouldShowUpdateBanner(upd('1.5.0'), '1.4.0', '1.3.0')).toBe(true);
+  });
+});
+
+describe('resolveUpdateDownload — PC cached banner bug (v1.6.2)', () => {
+  const setup = (v: string) => `https://github.com/kingaamir022-sketch/theke-daar-khata/releases/download/v${v}/Theke-Daar-Khata-Setup-${v}.exe`;
+  const cachedStale = { status: 'update' as const, version: '1.2.0', url: setup('1.2.0'), platform: 'windows' as const };
+  it('stale cache v1.2.0 + fresh latest v1.6.1 => download v1.6.1 Setup, purana kabhi nahi', () => {
+    const fresh = evaluateRelease(
+      { tag_name: 'v1.6.1', assets: [{ name: 'Theke-Daar-Khata-Setup-1.6.1.exe', browser_download_url: setup('1.6.1') }] },
+      'windows', '1.1.0');
+    const d = resolveUpdateDownload(cachedStale, fresh, '1.1.0');
+    expect(d.action).toBe('download');
+    if (d.action === 'download') {
+      expect(d.info.version).toBe('1.6.1');
+      expect(d.info.url).toBe(setup('1.6.1'));
+      expect(d.info.url).not.toContain('1.2.0');
+    }
+  });
+  it('fresh check fail (unknown) => cached purana download NAHI, check-failed', () => {
+    const d = resolveUpdateDownload(cachedStale, { status: 'unknown', platform: 'windows' }, '1.1.0');
+    expect(d.action).toBe('check-failed');
+  });
+  it('update ho chuka (fresh latest) => kuch download nahi, banner saaf', () => {
+    const d = resolveUpdateDownload(cachedStale, { status: 'latest', version: '1.6.2', platform: 'windows' }, '1.6.2');
+    expect(d.action).toBe('already-latest');
+    expect(shouldShowUpdateBanner(cachedStale, null, '1.6.2')).toBe(false);
+  });
+  it('fresh update current se purana ho to bhi download nahi', () => {
+    const d = resolveUpdateDownload(null,
+      { status: 'update', version: '1.2.0', url: setup('1.2.0'), platform: 'windows' }, '1.6.2');
+    expect(d.action).toBe('already-latest');
   });
 });

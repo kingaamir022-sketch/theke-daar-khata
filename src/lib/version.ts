@@ -22,7 +22,7 @@ import { isOfficialUpdateUrl } from './security';
  */
 
 /** Bump together with package.json "version" for every release. */
-export const APP_VERSION = '1.6.1';
+export const APP_VERSION = '1.6.2';
 
 export const RELEASES_LATEST_API =
   'https://api.github.com/repos/kingaamir022-sketch/theke-daar-khata/releases/latest';
@@ -227,4 +227,34 @@ export function mergeUpdateCheck(
     info: clean,
     dismissedVersion: dismissedVersion === clean.version ? (dismissedVersion ?? null) : null,
   };
+}
+
+/**
+ * Update button click par download ka faisla (v1.6.2 PC bug fix).
+ * Wajah: purani install mein cached banner (masalan v1.2.0) chipka raha
+ * aur click par baghair fresh check wahi purana Setup baar baar download
+ * hota raha, jabke latest us se kahin nayi thi.
+ * Usool: download SIRF fresh check se hoga —
+ * - fresh "update": hamesha sab se nayi release ka asset download ho.
+ * - fresh "latest": kuch download nahi, banner saaf (update ho chuka).
+ * - fresh "unknown" (offline/rate-limit): cached purana version KABHI
+ *   download nahi hoga; user ko check-fail ka saaf paigham milega.
+ */
+export type UpdateDownloadDecision =
+  | { action: 'download'; info: UpdateInfo }
+  | { action: 'already-latest'; info: UpdateInfo }
+  | { action: 'check-failed' };
+
+export function resolveUpdateDownload(
+  cached: UpdateInfo | null | undefined,
+  fresh: UpdateInfo,
+  current: string = APP_VERSION,
+): UpdateDownloadDecision {
+  void cached; // cached version download ke liye kabhi istemal nahi hota
+  if (fresh.status === 'unknown') return { action: 'check-failed' };
+  const clean = sanitizeCachedUpdate(fresh, current) ?? fresh;
+  if (clean.status === 'update' && clean.version && isNewerVersion(clean.version, current)) {
+    return { action: 'download', info: clean };
+  }
+  return { action: 'already-latest', info: clean };
 }
