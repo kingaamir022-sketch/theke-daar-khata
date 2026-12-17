@@ -77,10 +77,12 @@ jobs:
           npx capacitor-assets generate --android
       - name: Sync web app into Android project
         run: npx cap sync android
-      # In-app update installer: REQUEST_INSTALL_PACKAGES + FileProvider +
-      # UpdateInstallerPlugin (APK cache mein download, seedha installer).
-      # Is ke baghair update permission loop mein phansta hai.
-      - name: Patch Android project (in-app update installer)
+      # SECURITY hardening (v1.5.0): REQUEST_INSTALL_PACKAGES HATA diya
+      # (Play Protect "Harmful app blocked" ki wajah yahi thi), sirf
+      # INTERNET permission, allowBackup=false, cleartext band, NSC,
+      # exported sirf launcher, WebView debugging/file-access band.
+      # Update ab Chrome se download + Install hota hai (Urdu guide app mein).
+      - name: Patch Android project (security hardening)
         run: node scripts/patch-android.mjs
       - name: Set Android versionName/versionCode from package.json
         run: |
@@ -127,11 +129,25 @@ jobs:
           -Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD
           -Pandroid.injected.signing.key.alias=thekedarkhata
           -Pandroid.injected.signing.key.password=$KEYSTORE_PASSWORD
-      - name: Verify merged manifest (install permission + FileProvider)
+      - name: Verify merged manifest (NO install permission, minimal permissions)
         run: |
           MERGED=$(find android/app/build/intermediates -path "*merged_manifest*" -name AndroidManifest.xml | head -1)
           echo "Merged manifest: $MERGED"
-          grep -E "REQUEST_INSTALL_PACKAGES|fileprovider" "$MERGED"
+          echo "--- Saari permissions (poori list) ---"
+          grep -oE 'uses-permission[^>]*android:name="[^"]+"' "$MERGED" || echo "(koi uses-permission nahi)"
+          echo "--- Application hardening ---"
+          grep -oE 'android:(allowBackup|usesCleartextTraffic|networkSecurityConfig|debuggable)="[^"]+"' "$MERGED" || true
+          if grep -q "REQUEST_INSTALL_PACKAGES" "$MERGED"; then
+            echo "::error::REQUEST_INSTALL_PACKAGES merged manifest mein hai — Play Protect harmful block karega. FAIL."
+            exit 1
+          fi
+          if grep -qE "android.permission.(CAMERA|RECORD_AUDIO|ACCESS_FINE_LOCATION|ACCESS_COARSE_LOCATION|READ_CONTACTS|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE)" "$MERGED"; then
+            echo "::error::Khatarnak permission merged manifest mein hai. FAIL."
+            exit 1
+          fi
+          grep -q 'android:allowBackup="false"' "$MERGED" || { echo "::error::allowBackup=false nahi hai"; exit 1; }
+          grep -q 'android:usesCleartextTraffic="false"' "$MERGED" || { echo "::error::usesCleartextTraffic=false nahi hai"; exit 1; }
+          echo "Merged manifest SECURITY OK: install permission nahi, permissions minimal, backup/cleartext band."
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk Theke-Daar-Khata-Release.apk
       - name: Upload Android artifact
