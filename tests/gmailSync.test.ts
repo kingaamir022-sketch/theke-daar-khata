@@ -101,3 +101,25 @@ describe('v1.7.1 Gmail login error mapping + redirect fallback', () => {
     expect(REDIRECT_FALLBACK_CODES).not.toContain('auth/unauthorized-domain');
   });
 });
+
+import { ONLINE_APP_URL, isAuthDomainHost, needsHostingLink } from '../src/lib/gmailSync';
+describe('v1.7.2 Firebase Hosting login link', () => {
+  it('online link web.app hai (authDomain ke saath ek domain)', () => {
+    expect(ONLINE_APP_URL).toBe('https://theke-daar-khata.web.app/');
+    expect(isAuthDomainHost('theke-daar-khata.web.app')).toBe(true);
+    expect(isAuthDomainHost('theke-daar-khata.firebaseapp.com')).toBe(true);
+    expect(isAuthDomainHost('kingaamir022-sketch.github.io')).toBe(false);
+  });
+  it('github.io par naye link ka button, web.app/file par nahi', () => {
+    expect(needsHostingLink('kingaamir022-sketch.github.io')).toBe(true);
+    expect(needsHostingLink('theke-daar-khata.web.app')).toBe(false);
+    expect(needsHostingLink('', 'file:')).toBe(false);
+  });
+  it('cross-domain internal-error par naye link ka saaf paigham', () => {
+    const m = gmailErrorMessage({ code: 'auth/internal-error' }, 'kingaamir022-sketch.github.io');
+    expect(m).toContain('theke-daar-khata.web.app');
+    expect(m).toContain('auth/internal-error');
+    expect(gmailErrorMessage({ code: 'auth/internal-error' }, 'theke-daar-khata.web.app'))
+      .not.toContain('purane link');
+  });
+});

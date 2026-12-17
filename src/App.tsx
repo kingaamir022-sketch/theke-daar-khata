@@ -4,7 +4,7 @@ import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
 import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
-import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
+import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, needsHostingLink, ONLINE_APP_URL, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
@@ -573,6 +573,10 @@ function LoginScreen({ L, appOwner, gmailBusy, authChecked, hasData, onGmailLogi
         <button className="btn gmail-btn gmail-btn-big login-google" disabled={gmailBusy} onClick={onGmailLogin}>
           <GoogleG size={26} />{gmailBusy ? L.gmailSyncing : L.gmailLoginBtn}</button>
         <p className="small muted">{L.loginAnyGmail}</p>
+        {needsHostingLink(location.hostname, location.protocol) && (
+          <a className="btn btn-accent" href={ONLINE_APP_URL}>
+            Naye online link par login karein — theke-daar-khata.web.app</a>
+        )}
         {!authChecked && <p className="small muted">{L.loginChecking}</p>}
         <button className="btn btn-primary login-skip" onClick={onSkip}>{L.loginSkipLocal}</button>
         <p className="small muted">{L.loginDataSafe}{hasData ? ' ✓' : ''}</p>

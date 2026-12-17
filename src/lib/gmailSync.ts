@@ -51,8 +51,23 @@ export function cloudDocPath(uid: string): string {
   return `users/${uid}/state/main`;
 }
 
-/** PC app se Gmail login ke liye online link (browser mein khulta hai). */
-export const ONLINE_APP_URL = 'https://kingaamir022-sketch.github.io/theke-daar-khata/';
+/** PC app se Gmail login ke liye online link (browser mein khulta hai).
+ * Firebase Hosting wala link: app domain aur authDomain ek hi khandan
+ * (web.app / firebaseapp.com) hon to Google login redirect ke baad
+ * browser third-party storage nahi rokta. Purane github.io link par
+ * auth/internal-error aata tha (user video 2026-12-17) — is liye
+ * online link ab Firebase Hosting hai. */
+export const ONLINE_APP_URL = 'https://theke-daar-khata.web.app/';
+
+/** Jin hosts par app domain authDomain ke saath ek hai — login pakka. */
+export const AUTH_DOMAIN_HOSTS = ['theke-daar-khata.web.app', 'theke-daar-khata.firebaseapp.com', 'localhost'];
+export function isAuthDomainHost(host: string): boolean {
+  return AUTH_DOMAIN_HOSTS.includes(host.toLowerCase());
+}
+/** Is host par login ruk sakta hai — naye link ka button dikhao. */
+export function needsHostingLink(host: string, protocol = 'https:'): boolean {
+  return protocol !== 'file:' && !isAuthDomainHost(host);
+}
 export type SyncPhase = 'no-login' | 'syncing' | 'synced' | 'waiting-net' | 'conflict' | 'error';
 export interface CloudDoc { stateJson: string; updatedAt: string; device: string; appVersion: string }
 
@@ -183,7 +198,7 @@ export const REDIRECT_FALLBACK_CODES = [
 ];
 
 /** Asal Firebase error ka saaf Urdu matlab + code chhoti line mein. */
-export function gmailErrorMessage(e: unknown): string {
+export function gmailErrorMessage(e: unknown, host: string = typeof location !== 'undefined' ? location.hostname : ''): string {
   const code = (e as { code?: string })?.code ?? '';
   const matlab: Record<string, string> = {
     'auth/popup-blocked': 'Browser ne login wali window rok di',
@@ -198,6 +213,11 @@ export function gmailErrorMessage(e: unknown): string {
     'auth/app-not-authorized': 'App ki Google setting mein masla hai',
     'auth/user-disabled': 'Yeh Gmail band hai',
   };
+  // Cross-domain (github.io) par internal-error ka asal matlab:
+  // browser ne redirect ke baad storage roka — naye link par login.
+  if (code === 'auth/internal-error' && host && !isAuthDomainHost(host)) {
+    return 'Is purane link par browser Gmail login rokta hai — naye link theke-daar-khata.web.app par login karein (auth/internal-error)';
+  }
   const base = matlab[code] ?? 'Gmail login nahi hua — dobara koshish karein';
   return code ? `${base} (${code})` : base;
 }
