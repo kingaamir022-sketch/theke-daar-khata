@@ -855,3 +855,24 @@ th{font-size:14px}
 .sheet-card h3{display:flex;align-items:center;gap:.55rem}
 .sheet-card .btn{min-height:56px;flex:1 1 150px}
 @media(min-width:700px){.sheet-overlay{align-items:center}}
+
+/* App Owner account card / badge / login identity */
+.owner-card{background:linear-gradient(135deg,var(--card),var(--accent-soft));border:1.5px solid #FCD34D}
+[data-theme="dark"] .owner-card{border-color:#92600E}
+.owner-head{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.owner-crown{display:inline-flex;align-items:center;justify-content:center;width:46px;height:46px;border-radius:15px;
+  background:linear-gradient(135deg,#FBBF24,#EA580C);color:#fff;box-shadow:0 12px 22px -12px rgba(234,88,12,.8);flex:none}
+.owner-crown-lg{width:56px;height:56px;border-radius:18px}
+.owner-name{font-size:21px;font-weight:800;line-height:1.5;overflow-wrap:anywhere}
+.owner-email{overflow-wrap:anywhere;text-align:start}
+.owner-badge{vertical-align:middle;white-space:normal}
+.side-owner{display:flex;align-items:center;gap:6px;font-weight:800;margin-top:6px;flex-wrap:wrap}
+.owner-login{display:flex;align-items:center;gap:14px;max-width:520px;margin:28px auto 4px;padding:16px 18px;
+  background:var(--card);border:1.5px solid #FCD34D;border-radius:22px;box-shadow:var(--shadow,0 14px 30px -18px rgba(6,63,56,.45))}
+.owner-login-name{font-size:20px;font-weight:800;line-height:1.5;overflow-wrap:anywhere}
+
+.owner-head .grow{min-width:0;flex:1}
+.owner-head h3{text-align:start}
+.owner-name{font-size:20px}
+.owner-email{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.owner-login .grow{min-width:0;flex:1}

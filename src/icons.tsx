@@ -31,6 +31,8 @@ const PATHS: Record<string, React.ReactNode> = {
   arrowDown: <path d="M12 4v13M6 12l6 6 6-6" />,
   arrowUp: <path d="M12 20V7M6 12l6-6 6 6" />,
   hand: <><path d="M8 12V6.5a1.5 1.5 0 0 1 3 0V11m0-5.5v-1a1.5 1.5 0 0 1 3 0V11m0-5a1.5 1.5 0 0 1 3 0v7m0-4a1.5 1.5 0 0 1 3 0v5a7 7 0 0 1-7 7h-1c-2.8 0-4.3-1-6-3.6L4.6 14a1.6 1.6 0 0 1 2.6-1.7L8 13.5" /></>,
+  crown: <><path d="m3.5 8 4.5 3.5L12 5l4 6.5L20.5 8 19 18H5Z" /><path d="M5.5 21h13" /></>,
+  mail: <><rect x="3" y="5.5" width="18" height="13" rx="2.5" /><path d="m4 7 8 6 8-6" /></>,
   bolt: <path d="M13 2 4.5 13.5H11L9.5 22 19 10h-6.5Z" />,
 };
 

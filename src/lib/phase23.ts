@@ -26,7 +26,7 @@ export function kindForAction(action?: string): ActionKind {
   if (action === 'rate-change') return 'edit-rate';
   if (action === 'void' || action === 'quotation-void' || action.startsWith('person-')) return 'void'; // owner only
   if (action.startsWith('settlement')) return 'settlement';
-  if (action.startsWith('pin-') || action === 'role-pin') return 'roles';
+  if (action.startsWith('pin-') || action === 'role-pin' || action === 'app-owner') return 'roles'; // owner only
   if (action === 'restore' || action === 'auto-backup-restore') return 'backup-restore';
   if (action === 'clear' || action === 'demo-seed') return 'clear-data';
   if (action.startsWith('quotation')) return 'quotation';

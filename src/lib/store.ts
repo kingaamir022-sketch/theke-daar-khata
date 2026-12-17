@@ -1,6 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
-import { pkToday, uid, today } from './types';
+import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
 import { DEFAULT_TEMPLATES, attendanceAmount } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
@@ -40,6 +40,7 @@ export function emptyState(): AppState {
   return {
     version: 1, demo: false, pendingChanges: 0,
     profile: { businessName: '', phone: '', address: '' },
+    appOwner: { ...DEFAULT_APP_OWNER },
     settings: {
       lang: 'ur', dark: false, pinHash: '', reminderDays: 7,
       whatsappApiToken: '', whatsappPhoneNumberId: '', whatsappMode: 'A',
@@ -98,6 +99,10 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   const base = emptyState();
   const s = { ...base, ...raw } as AppState;
   s.profile = { ...base.profile, ...(raw.profile ?? {}) };
+  // Migration: purane data mein appOwner nahi hota — default Owner lag jata hai, hisaab bilkul mehfooz.
+  s.appOwner = { ...DEFAULT_APP_OWNER, ...(raw.appOwner ?? {}) };
+  if (!s.appOwner.name?.trim()) s.appOwner.name = DEFAULT_APP_OWNER.name;
+  s.appOwner.email = (s.appOwner.email ?? '').trim().toLowerCase() || DEFAULT_APP_OWNER.email;
   s.settings = { ...base.settings, ...(raw.settings ?? {}) } as AppState['settings'];
   s.settings.payRules = { ...base.settings.payRules, ...(raw.settings?.payRules ?? {}) };
   s.settings.rolePins = { ...base.settings.rolePins, ...(raw.settings?.rolePins ?? {}) };

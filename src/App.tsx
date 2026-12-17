@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
@@ -119,7 +119,7 @@ export default function App() {
     setState(prev => {
       if (!prev) return prev;
       const s = structuredClone(prev); fn(s); if (!['ui-pref','role-switch','sync'].includes(action ?? '')) s.pendingChanges++; s.updatedAt = new Date().toISOString();
-      if (action) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action, detail: detail ?? '', oldValue, newValue });
+      if (action) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action, detail: detail ?? '', oldValue, newValue, actor: actorLabel(prev, role) });
       window.clearTimeout(saveTimer.current);
       saveTimer.current = window.setTimeout(() => saveState(s), 150);
       return s;
@@ -133,7 +133,7 @@ export default function App() {
 
   const anyPin = !!(state.settings.rolePins.owner || state.settings.rolePins.munshi || state.settings.rolePins.viewer || state.settings.pinHash);
   if (anyPin && !unlocked) {
-    return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash}
+    return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash} appOwner={appOwnerOf(state)}
       onUnlock={r => { setRole(r); setRoleChosen(true); setUnlocked(true); }} />;
   }
   void roleChosen;
@@ -150,7 +150,10 @@ export default function App() {
     <div className="layout">
       <aside className="sidebar">
         <div className="side-brand"><Logo size={46} />
-          <div><h2>{L.app}</h2><div className="small muted">{state.profile.businessName}</div></div>
+          <div><h2>{L.app}</h2><div className="small muted">{state.profile.businessName}</div>
+            <div className="side-owner"><Icon name="crown" size={16} />{appOwnerOf(state).name}
+              <span className="chip chip-amber">{L.ownerBadge}</span></div>
+            <div className="small muted num" dir="ltr">{appOwnerOf(state).email}</div></div>
         </div>
         {[...tabs, { id: 'send' as Tab, label: L.sendAll, ico: 'chat' }, { id: 'quotation' as Tab, label: L.quotation, ico: 'file' }, { id: 'settings' as Tab, label: L.settings, ico: 'settings' }].map(x => (
           <button key={x.id} className={'side-btn' + (tab === x.id ? ' active' : '')} onClick={() => setTab(x.id)}>
@@ -177,7 +180,7 @@ export default function App() {
           <div className="demo-strip">
             <span className="chip chip-amber">{L.demo}</span>
             <span className="grow">1 {L.owner} · 1 {L.site} · 1 {L.mistri} Rs 1,500 · 2 {L.mazdoor} Rs 1,000</span>
-            <button className="demo-clear" disabled={role !== 'owner'} onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; setState(e); saveState(e); setSiteId(''); } }}>{L.clearDemo}</button>
+            <button className="demo-clear" disabled={role !== 'owner'} onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; e.appOwner = state.appOwner; setState(e); saveState(e); setSiteId(''); } }}>{L.clearDemo}</button>
           </div>
         )}
         <div className="page" key={tab}>
@@ -316,8 +319,9 @@ function PinScreen({ title, appName, onPin, wrong }: { title: string; appName: s
   );
 }
 
-function RolePinScreen({ L, appName, pins, legacyPin, onUnlock }: {
+function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock }: {
   L: ReturnType<typeof t>; appName: string; pins: Record<Role, string>; legacyPin: string;
+  appOwner: { name: string; email: string };
   onUnlock: (r: Role) => void;
 }) {
   const [role, setRoleLocal] = useState<Role>('owner');
@@ -325,6 +329,13 @@ function RolePinScreen({ L, appName, pins, legacyPin, onUnlock }: {
   const pinFor = (r: Role) => pins[r] || (r === 'owner' ? legacyPin : '');
   return (
     <div>
+      <div className="owner-login" role="status">
+        <span className="owner-crown"><Icon name="crown" size={26} /></span>
+        <div className="grow">
+          <div className="owner-login-name">{appOwner.name} <span className="chip chip-amber">{L.ownerBadge}</span></div>
+          <div className="small muted num" dir="ltr">{appOwner.email}</div>
+        </div>
+      </div>
       <div className="row wrap" style={{ justifyContent: 'center', marginTop: 24 }}>
         {(['owner', 'munshi', 'viewer'] as Role[]).map(r => (
           <button key={r} className={'btn btn-sm' + (role === r ? ' btn-primary' : '')} onClick={() => setRoleLocal(r)}>{labels[r]}</button>
@@ -425,7 +436,8 @@ function Home(c: Ctx) {
       {shouldShowUpdateBanner(c.updateInfo, c.updateDismissed ? c.updateInfo?.version : null) && <UpdateBanner {...c} />}
       <div className="greeting-block">
         <h2 className="greeting">{L.greeting}</h2>
-        {state.profile.businessName && <div className="greeting-name">{state.profile.businessName}</div>}
+        <div className="greeting-name">{state.profile.businessName || appOwnerOf(state).name}
+          {' '}<span className="chip chip-amber owner-badge"><Icon name="crown" size={15} />{appOwnerOf(state).name} · {L.ownerBadge}</span></div>
       </div>
       <div className="today-head">
         <div className="today-day">{weekdayName(td, state.settings.lang)}</div>
@@ -1096,7 +1108,7 @@ function Money(c: Ctx) {
   const pct = tot.contractTotal ? Math.min(100, Math.round(tot.received / tot.contractTotal * 100)) : 0;
   const readPhoto = (f: File | undefined, target: { current: string } = photoRef) => { if (!f) return; const r = new FileReader(); r.onload = () => { target.current = String(r.result); c.showToast('✓'); }; r.readAsDataURL(f); };
   const slip = (name: string, amount: number, date: string, balance: number) => printHtml('Raseed',
-    `<h1>${escHtml(state.profile.businessName || L.app)}</h1><p>${escHtml(state.profile.phone)} ${escHtml(state.profile.address)}</p>
+    `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(state.profile.phone)} ${escHtml(state.profile.address)}</p><p>${escHtml(ownerSignatureLine(state))}</p>
      <table><tr><td>${L.name}</td><td><b>${escHtml(name)}</b></td></tr><tr><td>${L.date}</td><td>${date}</td></tr>
      <tr><td>${L.amount}</td><td class="big">${fmtRs(amount)}</td></tr>
      <tr><td>${L.balance}</td><td class="big">${fmtRs(balance)}</td></tr></table><p>${L.site}: ${escHtml(site.name)}</p>`);
@@ -1384,8 +1396,8 @@ function QuotationView(c: Ctx) {
     const t2 = quotationTotals(q.items, q.discount);
     printHtml(L.quotation, `
       ${state.profile.logo ? `<img src="${state.profile.logo}" style="height:72px" />` : ''}
-      <h1>${escHtml(state.profile.businessName || L.app)}</h1>
-      <p>${escHtml(state.profile.phone)} · ${escHtml(state.profile.address)}</p>
+      <h1>${escHtml(signatureName(state))}</h1>
+      <p>${escHtml(state.profile.phone)} · ${escHtml(state.profile.address)}</p><p>${escHtml(ownerSignatureLine(state))}</p>
       <h2>${L.quotation}</h2>
       <p>${L.client}: <b>${escHtml(q.clientName)}</b> ${escHtml(q.clientPhone)} · ${L.site}: ${escHtml(q.siteName)} · ${L.date}: ${q.date}</p>
       <table><tr><th>${L.workDesc}</th><th>${L.qty}</th><th>${L.rate}</th><th>${L.total}</th></tr>
@@ -1591,7 +1603,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
     } else if (owner) {
       rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
     }
-    printHtml(L.statement, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${escHtml(msg.name)} — ${L.statement}</h2>
+    printHtml(L.statement, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${escHtml(msg.name)} — ${L.statement}</h2>
       <table>${rows}</table><pre style="white-space:pre-wrap;font-family:inherit">${escHtml(msg.text)}</pre>`);
   };
   return (
@@ -1927,7 +1939,7 @@ function PayRunView(c: Ctx) {
   if (!site || !draft) return null;
   const slip = (line: { workerId: string; earned: number; advanceRecovered: number; net: number }) => {
     const w = state.workers.find(x => x.id === line.workerId)!;
-    printHtml(L.wageSlip, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${L.wageSlip} — ${escHtml(w.name)}</h2>
+    printHtml(L.wageSlip, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${L.wageSlip} — ${escHtml(w.name)}</h2>
       <table><tr><td>${L.date}</td><td>${range.from} → ${range.to} (${weekdayName(range.from, state.settings.lang)} – ${weekdayName(range.to, state.settings.lang)})</td></tr>
       <tr><td>${L.earned}</td><td class="big">${fmtRs(line.earned)}</td></tr>
       <tr><td>${L.advanceRecovered}</td><td>-${fmtRs(line.advanceRecovered)}</td></tr>
@@ -1981,7 +1993,7 @@ function MusterRollView(c: Ctx) {
   const [month, setMonth] = useState(today().slice(0, 7));
   if (!site) return null;
   const roll = musterRoll(state, site.id, month);
-  const print = () => printHtml(L.musterRoll, `<h1>${escHtml(state.profile.businessName || L.app)}</h1>
+  const print = () => printHtml(L.musterRoll, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p>
     <h2>${L.musterRoll} — ${escHtml(site.name)} — ${month}</h2>
     <table><tr><th>${L.name}</th>${Array.from({ length: roll.daysInMonth }, (_, i) => `<th>${i + 1}</th>`).join('')}<th>${L.earned}</th><th>${L.paid}</th><th>${L.balance}</th></tr>
     ${roll.rows.map(r => `<tr><td>${escHtml(r.worker.name)}</td>${r.days.map(d => `<td>${d.code}${d.sub ? '*' : ''}${d.ot ? '+' + d.ot + 'h' : ''}</td>`).join('')}<td>${fmtRs(r.earned)}</td><td>${fmtRs(r.paid)}</td><td>${fmtRs(r.balance)}</td></tr>`).join('')}</table>
@@ -2209,7 +2221,7 @@ function Report(c: Ctx) {
         <div className="row wrap mt">
           <button className="btn btn-primary" onClick={exportCsv}><Icon name="download" />{L.exportCsv}</button>
           <button className="btn" onClick={() => download('theke-daar-khata-backup.json', JSON.stringify(state, null, 2), 'application/json')}><Icon name="download" />JSON {L.backup}</button>
-          <button className="btn" onClick={() => printHtml(L.report, `<h1>${escHtml(state.profile.businessName || L.app)}</h1><h2>${L.report} — ${month}</h2>
+          <button className="btn" onClick={() => printHtml(L.report, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${L.report} — ${month}</h2>
             <table><tr><td>${L.cashIn}</td><td>${fmtRs(monthIn)}</td></tr><tr><td>${L.cashOut}</td><td>${fmtRs(monthOut)}</td></tr>
             <tr><td>${L.labor}</td><td>${fmtRs(monthLabor)}</td></tr><tr><td>${L.material}</td><td>${fmtRs(mr.material)}</td></tr>
             <tr><td><b>${L.net}</b></td><td class="big">${fmtRs(mr.net)}</td></tr></table>
@@ -2230,9 +2242,75 @@ function Report(c: Ctx) {
         {!state.messageLog.length && <p className="muted">{L.empty}</p>}
       </div>
       <div className="card"><h3>{L.audit}</h3>
-        {state.audit.slice(0, 40).map(a => <p key={a.id} className="small"><span className="muted num">{pkStamp(a.at)}</span> — {a.detail || a.action}
+        {state.audit.slice(0, 40).map(a => <p key={a.id} className="small"><span className="muted num">{pkStamp(a.at)}</span>{a.actor && <> · <b className="num">{a.actor}</b></>} — {a.detail || a.action}
           {a.oldValue && <> · <span className="num">{a.oldValue} → {a.newValue}</span></>}</p>)}
       </div>
+    </div>
+  );
+}
+
+/** App Owner card: naam + Gmail + Owner badge. Munshi/Viewer sirf dekh sakte hain;
+ *  Owner khud PIN confirm karke badal sakta hai (audit log ke saath).
+ *  PIN set na ho to pehle yahin Owner PIN banane ka flow hai. Gmail password kabhi nahi. */
+function OwnerCard(c: Ctx) {
+  const { state, L, update } = c;
+  const owner = appOwnerOf(state);
+  const [name, setName] = useState(owner.name);
+  const [email, setEmail] = useState(owner.email);
+  const [pinConfirm, setPinConfirm] = useState('');
+  const [newPin, setNewPin] = useState('');
+  const ownerPinHash = state.settings.rolePins.owner || state.settings.pinHash;
+  const isOwner = c.role === 'owner';
+  return (
+    <div className="card mb owner-card">
+      <div className="owner-head">
+        <span className="owner-crown owner-crown-lg"><Icon name="crown" size={30} /></span>
+        <div className="grow">
+          <h3 style={{ margin: 0 }}>{L.appOwner}</h3>
+          <div className="owner-name">{owner.name} <span className="chip chip-amber">{L.ownerBadge}</span></div>
+          <div className="small muted num owner-email" dir="ltr"><Icon name="mail" size={15} /> {owner.email}</div>
+        </div>
+      </div>
+      <p className="small muted">{L.ownerHint}</p>
+      {!isOwner && <p className="small"><span className="chip chip-blue">{L.ownerOnlyView}</span></p>}
+      {isOwner && !ownerPinHash && (
+        <div>
+          <p className="small"><span className="chip chip-amber">{L.ownerPinFirst}</span></p>
+          <div className="row wrap">
+            <input className="input num" style={{ maxWidth: 180 }} inputMode="numeric" maxLength={4} value={newPin}
+              onChange={e => setNewPin(e.target.value.replace(/\D/g, ''))} placeholder="1234" aria-label={L.setOwnerPin} />
+            <button className="btn btn-primary" disabled={newPin.length !== 4} onClick={async () => {
+              const h = await hashPin(newPin);
+              update(s => { s.settings.rolePins.owner = h; s.settings.pinHash = h; }, 'role-pin', 'owner PIN set (Owner card)');
+              c.setUnlocked(true); // pehla PIN lagte hi app lock na ho jaye
+              setNewPin(''); c.showToast('✓ PIN');
+            }}>{L.setOwnerPin}</button>
+          </div>
+        </div>
+      )}
+      {isOwner && ownerPinHash && (
+        <div>
+          <h3 className="mt">{L.ownerChange}</h3>
+          <label className="f">{L.name}</label>
+          <input className="input" value={name} onChange={e => setName(e.target.value)} />
+          <label className="f">{L.ownerGmail}</label>
+          <input className="input num" dir="ltr" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="name@gmail.com" />
+          <label className="f">{L.ownerPinConfirm}</label>
+          <input className="input num" style={{ maxWidth: 180 }} inputMode="numeric" maxLength={4} value={pinConfirm}
+            onChange={e => setPinConfirm(e.target.value.replace(/\D/g, ''))} placeholder="1234" />
+          <div className="row wrap mt">
+            <button className="btn btn-accent" disabled={pinConfirm.length !== 4 || !name.trim()} onClick={async () => {
+              if (!isValidEmail(email)) { c.showToast(L.ownerEmailBad); return; }
+              const pinOk = await hashPin(pinConfirm) === ownerPinHash;
+              if (!canChangeAppOwner(c.role, pinOk)) { c.showToast(L.wrongPin); return; }
+              const oldLabel = `${owner.name} <${owner.email}>`;
+              update(s => { applyAppOwnerChange(s, c.role, pinOk, name, email); },
+                'app-owner', `Owner account: ${name.trim()} <${email.trim().toLowerCase()}>`, oldLabel, `${name.trim()} <${email.trim().toLowerCase()}>`);
+              setPinConfirm(''); c.success('✓ ' + L.ownerSaved);
+            }}><Icon name="crown" />{L.save}</button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -2252,6 +2330,7 @@ function Settings(c: Ctx) {
   return (
     <div>
       <h2 className="section-title"><Icon name="settings" size={26} />{L.settings}</h2>
+      <OwnerCard {...c} />
       <div className="card mb"><h3><Icon name="download" />{L.appUpdate}</h3>
         <p className="small">{L.appVersion}: <b className="num">v{APP_VERSION}</b>
           {c.updateInfo?.version && c.updateInfo.status === 'latest' && <> · <span className="chip chip-green">{L.upToDate}</span></>}
@@ -2343,7 +2422,7 @@ function Settings(c: Ctx) {
         <p className="small muted">{state.settings.pinHash ? 'PIN ✓ (hashed)' : L.pinSet}</p>
         <div className="row wrap">
           <input className="input num" style={{ maxWidth: 180 }} inputMode="numeric" maxLength={4} value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} placeholder="1234" />
-          <button className="btn btn-primary" disabled={pin.length !== 4} onClick={async () => { const h = await hashPin(pin); update(s => { s.settings.pinHash = h; }, 'pin-set', 'PIN set/changed'); setPin(''); c.showToast('✓ PIN'); }}>{L.save}</button>
+          <button className="btn btn-primary" disabled={pin.length !== 4} onClick={async () => { const h = await hashPin(pin); update(s => { s.settings.pinHash = h; }, 'pin-set', 'PIN set/changed'); c.setUnlocked(true); setPin(''); c.showToast('✓ PIN'); }}>{L.save}</button>
           {state.settings.pinHash && <button className="btn" onClick={() => c.setUnlocked(false)}>{L.lock}</button>}
           {state.settings.pinHash && <button className="btn" onClick={() => update(s => { s.settings.pinHash = ''; }, 'pin-remove', 'PIN removed')}>{L.cancel} PIN</button>}
         </div>
@@ -2389,7 +2468,7 @@ function Settings(c: Ctx) {
         </div>
         <textarea className="input" rows={7} value={state.settings.templates[tplKey][tplLang]}
           onChange={e => update(s => { s.settings.templates[tplKey][tplLang] = e.target.value; })} />
-        <p className="small muted num">{'{name} {amount} {date} {contract_total} {received} {remaining} {full_days} {half_days} {earned} {paid} {balance} {rate} {advance} {bought} {contractor_name}'}</p>
+        <p className="small muted num">{'{name} {amount} {date} {contract_total} {received} {remaining} {full_days} {half_days} {earned} {paid} {balance} {rate} {advance} {bought} {contractor_name} {owner_name} {owner_email}'}</p>
       </div>
       <div className="card mb"><h3>{L.backup} / {L.restore}</h3>
         <div className="row wrap">
@@ -2401,8 +2480,8 @@ function Settings(c: Ctx) {
                 update(s => Object.assign(s, normalizeState(parsed)), 'restore', 'JSON backup restored'); c.showToast('✓ ' + L.restore); }
                 catch { c.showToast('✗ JSON'); } });
             }} /></label>
-          <button className="btn" onClick={() => { if (confirm('Demo?')) { const d = demoState(); d.settings = state.settings; update(s => Object.assign(s, d), 'demo-seed', 'Demo data reloaded'); } }}>Demo data</button>
-          <button className="btn btn-danger" onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; update(s => Object.assign(s, e), 'clear', 'All data cleared'); c.setSiteId(''); } }}>{L.clearDemo}</button>
+          <button className="btn" onClick={() => { if (confirm('Demo?')) { const d = demoState(); d.settings = state.settings; d.appOwner = state.appOwner; update(s => Object.assign(s, d), 'demo-seed', 'Demo data reloaded'); } }}>Demo data</button>
+          <button className="btn btn-danger" onClick={() => { if (confirm(L.clearDemo + '?')) { const e = emptyState(); e.settings = state.settings; e.appOwner = state.appOwner; update(s => Object.assign(s, e), 'clear', 'All data cleared'); c.setSiteId(''); } }}>{L.clearDemo}</button>
         </div>
         <h3 className="mt"><Icon name="database" />{L.autoBackup}</h3>
         {backups.length ? backups.map(b => (

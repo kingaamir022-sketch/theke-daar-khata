@@ -1,5 +1,42 @@
-import type { AppState, Attendance, AttStatus, MsgLang, Project, RateHistory, TemplateKey, Worker } from './types';
-import { pkDateOf, uid } from './types';
+import type { AppOwner, AppState, Attendance, AttStatus, MsgLang, Project, RateHistory, Role, TemplateKey, Worker } from './types';
+import { DEFAULT_APP_OWNER, pkDateOf, uid } from './types';
+
+
+/* ---------- App Owner account (naam + Gmail, role Owner) ---------- */
+/** Owner hamesha maujood: purana data/backup ho to default lag jata hai, hisaab mehfooz. */
+export function appOwnerOf(state: Pick<AppState, 'appOwner'>): AppOwner {
+  const o = state.appOwner;
+  return {
+    name: (o?.name ?? '').trim() || DEFAULT_APP_OWNER.name,
+    email: (o?.email ?? '').trim().toLowerCase() || DEFAULT_APP_OWNER.email,
+  };
+}
+export const isValidEmail = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e.trim());
+/** Audit mein pehchan: Owner apni Gmail ke saath, baqi role ke naam se. */
+export function actorLabel(state: Pick<AppState, 'appOwner'>, role: Role): string {
+  return role === 'owner' ? `Owner (${appOwnerOf(state).email})` : role === 'munshi' ? 'Munshi' : 'Viewer';
+}
+/** Owner email/naam sirf Owner khud, woh bhi Owner PIN confirm karke badal sakta hai.
+ *  PIN set hi na ho to pehle PIN set karna hoga (baghair PIN change nahi). */
+export function canChangeAppOwner(role: Role, pinConfirmed: boolean): boolean {
+  return role === 'owner' && pinConfirmed;
+}
+export function applyAppOwnerChange(
+  state: AppState, role: Role, pinConfirmed: boolean, name: string, email: string,
+): { ok: boolean; error?: 'role' | 'pin' | 'email' | 'name' } {
+  if (role !== 'owner') return { ok: false, error: 'role' };
+  if (!pinConfirmed) return { ok: false, error: 'pin' };
+  if (!name.trim()) return { ok: false, error: 'name' };
+  if (!isValidEmail(email)) return { ok: false, error: 'email' };
+  state.appOwner = { name: name.trim(), email: email.trim().toLowerCase() };
+  return { ok: true };
+}
+/** Signature ka naam: business naam ho to woh, warna Owner ka naam. */
+export const signatureName = (state: AppState) => state.profile.businessName.trim() || appOwnerOf(state).name;
+/** Print/slip ke neeche wali line: Owner naam + Gmail. */
+export const ownerSignatureLine = (state: AppState) => {
+  const o = appOwnerOf(state); return `${o.name} · ${o.email}`;
+};
 
 /** Whole-rupee rounding (spec §12): fractions round to nearest rupee. */
 export const roundRs = (n: number) => Math.round(n);
@@ -588,7 +625,10 @@ export function renderTemplate(tpl: string, vars: Record<string, string | number
  * Privacy rule: never include another person's name/rate/amount.
  */
 export function buildMessage(state: AppState, personId: string, date: string, todayAmount?: number): { text: string; name: string; phone: string; lang: MsgLang } | null {
-  const sig = state.profile.businessName || 'Theke Daar';
+  const sig = signatureName(state);
+  const appOwner = appOwnerOf(state);
+  const withOwnerSig = (text: string) =>
+    text.includes(appOwner.email) ? text : `${text}\n${appOwner.name} · ${appOwner.email}`;
   const owner = state.owners.find(o => o.id === personId);
   if (owner) {
     const projects = state.projects.filter(p => p.ownerId === owner.id);
@@ -599,9 +639,9 @@ export function buildMessage(state: AppState, personId: string, date: string, to
       contract_total: fmtRs(sum(t.map(x => x.contractTotal))),
       received: fmtRs(sum(t.map(x => x.received))),
       remaining: fmtRs(sum(t.map(x => x.remaining))),
-      contractor_name: sig,
+      contractor_name: sig, owner_name: appOwner.name, owner_email: appOwner.email,
     };
-    return { text: renderTemplate(state.settings.templates.owner[owner.lang], vars), name: owner.name, phone: owner.phone, lang: owner.lang };
+    return { text: withOwnerSig(renderTemplate(state.settings.templates.owner[owner.lang], vars)), name: owner.name, phone: owner.phone, lang: owner.lang };
   }
   const w = state.workers.find(x => x.id === personId);
   if (!w) return null;
@@ -614,9 +654,9 @@ export function buildMessage(state: AppState, personId: string, date: string, to
     rate: fmtRs(w.dailyRate), earned: fmtRs(led.earned), paid: fmtRs(led.paid),
     advance: fmtRs(led.advance), balance: fmtRs(led.balance),
     bought: fmtRs(led.earned), remaining: fmtRs(led.balance),
-    contract_total: fmtRs(w.contractTotal ?? 0), contractor_name: sig,
+    contract_total: fmtRs(w.contractTotal ?? 0), contractor_name: sig, owner_name: appOwner.name, owner_email: appOwner.email,
   };
-  return { text: renderTemplate(state.settings.templates[key][w.lang], vars), name: w.name, phone: w.phone, lang: w.lang };
+  return { text: withOwnerSig(renderTemplate(state.settings.templates[key][w.lang], vars)), name: w.name, phone: w.phone, lang: w.lang };
 }
 
 export const DEFAULT_TEMPLATES: AppState['settings']['templates'] = {

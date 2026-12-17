@@ -90,6 +90,12 @@ const ur = {
   markAll: 'سب نشان لگائیں', unmarkAll: 'سب نشان ہٹائیں', markedCount: 'نشان زدہ بندے',
   alreadyMarked: 'پہلے سے لگی', lagayein: 'حاضری لگائیں', sabHaazriDone: 'سب کی حاضری لگ گئی',
   lockedBatch: 'یہ تاریخ بند مدت میں ہے، کچھ محفوظ نہیں ہوا',
+  appOwner: 'ایپ مالک (Owner)', ownerBadge: 'مالک (Owner)', ownerGmail: 'Gmail',
+  ownerHint: 'یہ ایپ کا مالک اکاؤنٹ ہے — پورا اختیار اسی کے پاس ہے۔ Gmail صرف پہچان کے لیے ہے، پاس ورڈ کبھی نہیں مانگا جاتا۔',
+  ownerChange: 'مالک کا نام / Gmail بدلیں', ownerPinConfirm: 'تصدیق کے لیے مالک کا PIN ڈالیں',
+  ownerPinFirst: 'پہلے مالک کا PIN بنائیں، پھر نام/Gmail بدلیں', ownerSaved: 'مالک اکاؤنٹ محفوظ ہو گیا',
+  ownerEmailBad: 'Gmail درست لکھیں، جیسے name@gmail.com', ownerOnlyView: 'منشی/دیکھنے والا مالک اکاؤنٹ نہیں بدل سکتا',
+  setOwnerPin: 'مالک کا PIN بنائیں (4 ہندسے)',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -182,5 +188,11 @@ const en: typeof ur = {
   markAll: 'Mark all', unmarkAll: 'Unmark all', markedCount: 'Marked members',
   alreadyMarked: 'Already marked', lagayein: 'Lagayein (Save attendance)', sabHaazriDone: 'Attendance saved for all marked',
   lockedBatch: 'This date is in a closed period — nothing was saved',
+  appOwner: 'App Owner', ownerBadge: 'Owner', ownerGmail: 'Gmail',
+  ownerHint: 'This is the app owner account — full access. The Gmail is only an identity, a password is never asked.',
+  ownerChange: 'Change owner name / Gmail', ownerPinConfirm: 'Enter the Owner PIN to confirm',
+  ownerPinFirst: 'Set the Owner PIN first, then change name/Gmail', ownerSaved: 'Owner account saved',
+  ownerEmailBad: 'Enter a valid Gmail, e.g. name@gmail.com', ownerOnlyView: 'Munshi/Viewer cannot change the owner account',
+  setOwnerPin: 'Create Owner PIN (4 digits)',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);

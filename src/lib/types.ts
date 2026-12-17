@@ -59,12 +59,20 @@ export interface SitePhoto { id: string; projectId: string; date: string; captio
 export interface QuotationItem { description: string; qty: number; rate: number }
 export interface Quotation { id: string; date: string; clientName: string; clientPhone: string; siteName: string; items: QuotationItem[]; discount: number; notes: string; voided: boolean }
 export interface ScheduledMessage { id: string; personId: string; personName: string; phone: string; text: string; sendAt: string; status: 'scheduled' | 'done' | 'cancelled' }
-export interface AuditEntry { id: string; at: string; action: string; detail: string; oldValue?: string; newValue?: string }
+/** App ka Owner account (malik/site-owner se alag): naam + Gmail, role Owner.
+ *  Local app hai, server nahi — Gmail sirf pehchan hai, password kabhi nahi manga jata. */
+export interface AppOwner { name: string; email: string }
+export const DEFAULT_APP_OWNER: AppOwner = { name: 'Muhammad Aamir', email: 'kingaamir022@gmail.com' };
+export interface AuditEntry { id: string; at: string; action: string; detail: string; oldValue?: string; newValue?: string;
+  /** Kis ne kiya: "Owner (kingaamir022@gmail.com)" / "Munshi" / "Viewer". Purani entries mein nahi hota. */
+  actor?: string }
 export interface Settlement { id: string; workerId: string; from: string; to: string; closedAt: string; unlocked: boolean }
 export type TemplateKey = 'owner' | 'mistri' | 'worker' | 'supplier';
 export interface AppState {
   version: number; demo: boolean; pendingChanges: number;
   profile: { businessName: string; phone: string; address: string; logo?: string };
+  /** App Owner account — nayi install par default Muhammad Aamir / kingaamir022@gmail.com. */
+  appOwner: AppOwner;
   updatedAt?: string; lastSyncAt?: string; lastBackupAt?: string;
   ownerReminderLast?: Record<string, string>;
   settings: {
