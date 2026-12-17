@@ -124,7 +124,7 @@ function fakeAndroidProject(mainActivity: string): string {
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
     <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" />
-    <application android:allowBackup="true" android:label="Theke Daar Khata" android:usesCleartextTraffic="true">
+    <application android:allowBackup="true" android:debuggable="true" android:label="Theke Daar Khata" android:usesCleartextTraffic="true">
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTask">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -176,6 +176,10 @@ public class MainActivity extends BridgeActivity {
     expect(manifest).toContain('android:usesCleartextTraffic="false"');
     expect(manifest).toContain('android:networkSecurityConfig="@xml/network_security_config"');
     expect(manifest).toContain('android:dataExtractionRules="@xml/data_extraction_rules"');
+    // debuggable attribute bilkul absent (hardcode karne par
+    // lintVitalRelease HardcodedDebugMode FAIL hota hai; release build
+    // khud false rakhta hai) — fake manifest mein true tha, hat gaya.
+    expect(manifest).not.toContain('android:debuggable');
     // Launcher exported, service nahi
     expect(manifest).toMatch(/MainActivity" android:exported="true"/);
     expect(manifest).toMatch(/SomeService" android:exported="false"/);

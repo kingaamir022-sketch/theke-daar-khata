@@ -85,7 +85,11 @@ manifest = setAppAttr(manifest, 'usesCleartextTraffic', 'false');
 manifest = setAppAttr(manifest, 'networkSecurityConfig', '@xml/network_security_config');
 manifest = setAppAttr(manifest, 'dataExtractionRules', '@xml/data_extraction_rules');
 manifest = setAppAttr(manifest, 'fullBackupContent', '@xml/backup_rules');
-manifest = setAppAttr(manifest, 'debuggable', 'false');
+// debuggable HARDCODE MAT KARO: android:debuggable="false" likhne par
+// lintVitalRelease HardcodedDebugMode se FAIL hota hai. Release build
+// khud debuggable=false rakhta hai, is liye attribute maujood ho to
+// hata do — manifest mein debuggable bilkul nahi hona chahiye.
+manifest = manifest.replace(/\s+android:debuggable="[^"]*"/g, '');
 
 // 2d. Exported: sirf launcher (MAIN/LAUNCHER intent-filter wali activity)
 //     exported=true, baqi har component exported=false.
@@ -108,8 +112,9 @@ manifest = manifest.replace(
   (whole, tag, attrs) => `<${tag}${setExported(attrs, 'false')}/>`,
 );
 
-if (manifest.includes('REQUEST_INSTALL_PACKAGES') || manifest.includes('.fileprovider')) {
-  console.error('patch-android: install permission/FileProvider ab bhi manifest mein hai — FAIL');
+if (manifest.includes('REQUEST_INSTALL_PACKAGES') || manifest.includes('.fileprovider')
+    || manifest.includes('android:debuggable')) {
+  console.error('patch-android: install permission/FileProvider/debuggable ab bhi manifest mein hai — FAIL');
   process.exit(1);
 }
 writeFileSync(manifestPath, manifest);
