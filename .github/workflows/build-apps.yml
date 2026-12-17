@@ -77,6 +77,11 @@ jobs:
           npx capacitor-assets generate --android
       - name: Sync web app into Android project
         run: npx cap sync android
+      # In-app update installer: REQUEST_INSTALL_PACKAGES + FileProvider +
+      # UpdateInstallerPlugin (APK cache mein download, seedha installer).
+      # Is ke baghair update permission loop mein phansta hai.
+      - name: Patch Android project (in-app update installer)
+        run: node scripts/patch-android.mjs
       - name: Set Android versionName/versionCode from package.json
         run: |
           VERSION=$(node -p "require('./package.json').version")
@@ -122,6 +127,11 @@ jobs:
           -Pandroid.injected.signing.store.password=$KEYSTORE_PASSWORD
           -Pandroid.injected.signing.key.alias=thekedarkhata
           -Pandroid.injected.signing.key.password=$KEYSTORE_PASSWORD
+      - name: Verify merged manifest (install permission + FileProvider)
+        run: |
+          MERGED=$(find android/app/build/intermediates -path "*merged_manifest*" -name AndroidManifest.xml | head -1)
+          echo "Merged manifest: $MERGED"
+          grep -E "REQUEST_INSTALL_PACKAGES|fileprovider" "$MERGED"
       - name: Rename APK
         run: cp android/app/build/outputs/apk/release/app-release.apk Theke-Daar-Khata-Release.apk
       - name: Upload Android artifact
