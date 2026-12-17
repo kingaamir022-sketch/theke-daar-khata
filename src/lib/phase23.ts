@@ -123,15 +123,16 @@ export function dueReminders(state: AppState, todayStr: string) {
 }
 
 /* ---------- Reports (Phase 2): monthly + multi-site ---------- */
-export function monthlyReport(state: AppState, month: string) {
+export function monthlyReport(state: AppState, month: string, projectId?: string) {
   const inMonth = (d: string) => d.startsWith(month);
-  const cashIn = sum(state.ownerPayments.filter(p => inMonth(p.date) && !p.voided).map(p => p.amount));
-  const workerOut = sum(state.workerPayments.filter(p => inMonth(p.date) && !p.voided).map(p => p.amount));
-  const material = sum(state.expenses.filter(e => inMonth(e.date) && !e.voided).map(e => e.amount));
-  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided).map(a => a.amount))
-    + sum((state.naapEntries ?? []).filter(n => inMonth(n.date) && !n.voided).map(n => n.amount));
+  const inSite = (pid: string) => !projectId || pid === projectId;
+  const cashIn = sum(state.ownerPayments.filter(p => inMonth(p.date) && !p.voided && inSite(p.projectId)).map(p => p.amount));
+  const workerOut = sum(state.workerPayments.filter(p => inMonth(p.date) && !p.voided && inSite(p.projectId)).map(p => p.amount));
+  const material = sum(state.expenses.filter(e => inMonth(e.date) && !e.voided && inSite(e.projectId)).map(e => e.amount));
+  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided && inSite(a.projectId)).map(a => a.amount))
+    + sum((state.naapEntries ?? []).filter(n => inMonth(n.date) && !n.voided && inSite(n.projectId)).map(n => n.amount));
   const byCategory: Record<string, number> = {};
-  state.expenses.filter(e => inMonth(e.date) && !e.voided).forEach(e => { byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amount; });
+  state.expenses.filter(e => inMonth(e.date) && !e.voided && inSite(e.projectId)).forEach(e => { byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amount; });
   return { month, cashIn, workerOut, material, labor, cashOut: workerOut + material, net: cashIn - workerOut - material, byCategory };
 }
 export function multiSiteTotals(state: AppState) {

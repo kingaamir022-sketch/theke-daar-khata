@@ -28,72 +28,80 @@ export interface ExcelSheet {
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
   .replace(/"/g, '&quot;').replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, '');
 
+/** Excel sheet ka naam: 31 harf tak, mana harf saaf, dohra naam na ho. */
+export function excelSheetName(raw: string, used: Set<string>): string {
+  let base = (raw || 'Site').replace(/[\\/?*\[\]:]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 31) || 'Site';
+  let name = base; let i = 2;
+  while (used.has(name.toLowerCase())) { const suf = ` (${i++})`; name = base.slice(0, 31 - suf.length) + suf; }
+  used.add(name.toLowerCase());
+  return name;
+}
+
 export function buildExcelSheets(state: AppState): ExcelSheet[] {
   const lang = state.settings.lang;
   const multi = multiSiteTotals(state);
   const lt = laborTotals(state);
   const workerName = (id: string) => state.workers.find(w => w.id === id)?.name ?? '';
   const ownerName = (id: string) => state.owners.find(o => o.id === id)?.name ?? '';
-  const siteName = (id: string) => state.projects.find(p => p.id === id)?.name ?? '';
 
+  // Summary: har makan ki ek line — mila, baqaya lena, members ko diya/baqaya.
   const summary: ExcelSheet = {
-    name: 'Summary', widths: [34, 20], moneyCols: [1],
+    name: 'Summary', widths: [30, 24, 16, 16, 16, 14, 16, 16], moneyCols: [2, 3, 4, 6, 7],
     rows: [
-      ['Theke Daar Khata — خلاصہ (Summary)', today()],
-      ['کل ٹھیکہ (Total contract)', multi.contractTotal],
-      ['ملا ہوا (Received)', multi.received],
-      ['بقایا لینا ہے (Remaining to receive)', multi.remaining],
-      ['مزدوری کل (Labor total)', multi.labor],
-      ['مٹیریل/خرچہ کل (Material total)', multi.material],
-      ['منافع (Profit)', multi.profit],
-      ['دینا ہے (To pay)', multi.toPay],
-      ['کل دہاڑیاں (Total dihaadiyan)', lt.all.dihaadi],
-      ['دہاڑیوں کی کل رقم (Wages total)', lt.all.earned],
-      ['کل دیا (Total paid)', lt.all.paid],
-      ['بقایا دینا ہے (Baqaya)', lt.all.baqaya],
+      ['مکان (Makan/Site)', 'مالک (Owner)', 'ٹھیکہ (Contract Rs)', 'ملا ہوا (Received Rs)', 'بقایا لینا ہے (Remaining Rs)', 'ممبران (Members)', 'ممبران کو دیا (Paid Rs)', 'ممبران کا بقایا (Baqaya Rs)'],
+      ...state.projects.map(pr => { const t = projectTotals(state, pr); const l = laborTotals(state, pr.id);
+        return [pr.name, ownerName(pr.ownerId), t.contractTotal, t.received, t.remaining, l.all.count, l.all.paid, l.all.baqaya]; }),
+      ['کل (TOTAL)', '', multi.contractTotal, multi.received, multi.remaining, lt.all.count, lt.all.paid, lt.all.baqaya],
     ],
   };
 
-  const haazri: ExcelSheet = {
-    name: 'Haazri', widths: [14, 14, 22, 12, 14, 18, 12, 14, 10], moneyCols: [6, 7],
-    rows: [['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'قسم (Type)', 'حاضری (Status)', 'بدلی بندہ (Substitute)', 'ریٹ (Rate Rs)', 'رقم (Amount Rs)', 'حالت (State)'],
-      ...[...state.attendance].sort((a, b) => a.date.localeCompare(b.date)).map(a => [
-        a.date, weekdayName(a.date, lang), workerName(a.workerId),
-        state.workers.find(w => w.id === a.workerId)?.type ?? '', a.status,
-        a.substituteName ?? '', a.rateUsed, a.voided ? 0 : a.amount, a.voided ? 'VOID' : '',
-      ])],
-  };
-
-  const khata: ExcelSheet = {
-    name: 'Log-Khata', widths: [24, 14, 16, 14, 16, 16, 16], moneyCols: [3, 4, 5, 6],
-    rows: [['نام (Name)', 'قسم (Type)', 'فون (Phone)', 'ریٹ (Rate Rs)', 'کل کمائی (Earned Rs)', 'کل دیا (Paid Rs)', 'بقایا (Balance Rs)'],
-      ...state.workers.map(w => { const l = workerLedger(state, w.id);
-        return [w.name + (w.archived ? ' (removed)' : ''), w.type, w.phone ?? '', w.dailyRate, l.earned, l.paid, l.balance]; })],
-  };
-
-  const payments: ExcelSheet = {
-    name: 'Payments', widths: [14, 14, 24, 16, 14, 16, 24, 10], moneyCols: [5],
-    rows: [['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'قسم (Kind)', 'طریقہ (Method)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
-      ...[...state.workerPayments].sort((a, b) => a.date.localeCompare(b.date)).map(p => [
-        p.date, weekdayName(p.date, lang), workerName(p.workerId), p.type, p.method ?? '', p.voided ? 0 : p.amount, p.note ?? '', p.voided ? 'VOID' : '']),
-      ...[...state.ownerPayments].sort((a, b) => a.date.localeCompare(b.date)).map(p => [
-        p.date, weekdayName(p.date, lang), ownerName(p.ownerId) + ' (Malik)', 'received', p.method ?? '', p.voided ? 0 : p.amount, p.note ?? '', p.voided ? 'VOID' : ''])],
-  };
-
-  const malik: ExcelSheet = {
-    name: 'Malik', widths: [24, 24, 16, 16, 16, 16, 16], moneyCols: [2, 3, 4, 5, 6],
-    rows: [['مالک (Owner)', 'سائٹ (Site)', 'ٹھیکہ (Contract Rs)', 'ملا (Received Rs)', 'بقایا (Remaining Rs)', 'مزدوری (Labor Rs)', 'منافع (Profit Rs)'],
-      ...state.projects.map(p => { const t = projectTotals(state, p);
-        return [ownerName(p.ownerId), p.name, t.contractTotal, t.received, t.remaining, t.labor, t.profit]; })],
-  };
-
-  const kharcha: ExcelSheet = {
-    name: 'Kharcha-Material', widths: [14, 14, 22, 16, 22, 16, 24, 10], moneyCols: [5],
-    rows: [['تاریخ (Date)', 'دن (Weekday)', 'سائٹ (Site)', 'قسم (Category)', 'سپلائر/تفصیل (Supplier/Detail)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
-      ...[...state.expenses].sort((a, b) => a.date.localeCompare(b.date)).map(e => [
-        e.date, weekdayName(e.date, lang), siteName(e.projectId), e.category,
-        (e.supplierId ? workerName(e.supplierId) : '') || e.note || '', e.voided ? 0 : e.amount, e.note ?? '', e.voided ? 'VOID' : ''])],
-  };
+  // Har makan ki ALAG sheet: sirf usi ke member, unki haazri, pay kiya,
+  // rehta hai (baqaya), aur malik se aa chuke paisay + baqaya lena.
+  const used = new Set(['summary', '_data']);
+  const siteSheets: ExcelSheet[] = state.projects.map(pr => {
+    const t = projectTotals(state, pr);
+    const members = state.workers.filter(w => w.projectId === pr.id);
+    const rows: (string | number)[][] = [
+      [`${pr.name} — ${ownerName(pr.ownerId)}`, today()],
+      ['ٹھیکہ (Contract Rs)', t.contractTotal],
+      ['مالک سے ملا ہوا (Received from owner Rs)', t.received],
+      ['بقایا لینا ہے (Remaining to receive Rs)', t.remaining],
+      ['مزدوری کل (Labor Rs)', t.labor],
+      ['مٹیریل/خرچہ (Material/Expense Rs)', t.material],
+      [],
+      ['ممبران (Members) — نام، حاضری، دیا، بقایا'],
+      ['نام (Name)', 'قسم (Type)', 'فون (Phone)', 'ریٹ (Rate Rs)', 'دہاڑیاں (Dihaadiyan)', 'کل کمائی (Earned Rs)', 'pay کیا (Paid Rs)', 'رہتا ہے / بقایا (Remaining Rs)'],
+      ...members.map(w => { const l = workerLedger(state, w.id);
+        return [w.name + (w.archived ? ' (removed)' : ''), w.type, w.phone ?? '', w.dailyRate, l.dihaadi, l.earned, l.paid, l.balance]; }),
+      [],
+      ['حاضری (Attendance) — sirf is makan ke member'],
+      ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'حاضری (Status)', 'بدلی بندہ (Substitute)', 'ریٹ (Rate Rs)', 'رقم (Amount Rs)', 'حالت (State)'],
+      ...state.attendance.filter(a => a.projectId === pr.id)
+        .sort((a, b) => a.date.localeCompare(b.date)).map(a => [
+          a.date, weekdayName(a.date, lang), workerName(a.workerId), a.status,
+          a.substituteName ?? '', a.rateUsed, a.voided ? 0 : a.amount, a.voided ? 'VOID' : '']),
+      [],
+      ['ممبران کو ادائیگی (Payments to members)'],
+      ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'قسم (Kind)', 'طریقہ (Method)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
+      ...state.workerPayments.filter(x => x.projectId === pr.id)
+        .sort((a, b) => a.date.localeCompare(b.date)).map(x => [
+          x.date, weekdayName(x.date, lang), workerName(x.workerId), x.type, x.method ?? '', x.voided ? 0 : x.amount, x.note ?? '', x.voided ? 'VOID' : '']),
+      [],
+      ['مالک سے ملے پیسے (Money received from owner)'],
+      ['تاریخ (Date)', 'دن (Weekday)', 'مالک (Owner)', 'طریقہ (Method)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
+      ...state.ownerPayments.filter(x => x.projectId === pr.id)
+        .sort((a, b) => a.date.localeCompare(b.date)).map(x => [
+          x.date, weekdayName(x.date, lang), ownerName(x.ownerId), x.method ?? '', x.voided ? 0 : x.amount, x.note ?? '', x.voided ? 'VOID' : '']),
+      [],
+      ['خرچہ/مٹیریل (Expense/Material)'],
+      ['تاریخ (Date)', 'دن (Weekday)', 'قسم (Category)', 'تفصیل (Detail)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
+      ...state.expenses.filter(x => x.projectId === pr.id)
+        .sort((a, b) => a.date.localeCompare(b.date)).map(x => [
+          x.date, weekdayName(x.date, lang), x.category,
+          (x.supplierId ? workerName(x.supplierId) : '') || x.note || '', x.voided ? 0 : x.amount, x.note ?? '', x.voided ? 'VOID' : '']),
+    ];
+    return { name: excelSheetName(pr.name, used), widths: [26, 16, 18, 16, 16, 16, 16, 18], moneyCols: [1, 3, 5, 6, 7], rows };
+  });
 
   // Chhupa restore sheet: secrets-free JSON, 30000 harf ke tukron mein.
   const json = JSON.stringify(sanitizeStateForExport(state));
@@ -104,7 +112,7 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
     rows: [['THEKE_DAAR_KHATA_RESTORE_V1'], ...chunks.map(c => [c])],
   };
 
-  return [summary, haazri, khata, payments, malik, kharcha, data];
+  return [summary, ...siteSheets, data];
 }
 
 /* ---------------- halka xlsx writer (stored zip) ---------------- */

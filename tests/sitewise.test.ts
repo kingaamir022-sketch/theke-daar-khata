@@ -1,0 +1,121 @@
+import { describe, expect, it } from 'vitest';
+import { ageingReport, defaultBatchRows, ensureSiteLinks, laborTotals, siteMembers, siteSummary, workerLedger } from '../src/lib/logic';
+import { buildExcelSheets } from '../src/lib/excel';
+import { monthlyReport } from '../src/lib/phase23';
+import { emptyState, normalizeState } from '../src/lib/store';
+import type { AppState } from '../src/lib/types';
+
+/** Do makan: Ahmed ka ghar (Rashid mistri) + Fatima ka ghar (Ali mazdoor). */
+function twoSites(): AppState {
+  const s = emptyState();
+  s.owners = [
+    { id: 'o1', name: 'Ahmed Malik', phone: '03001', address: '', notes: '', lang: 'ur' },
+    { id: 'o2', name: 'Fatima Malik', phone: '03002', address: '', notes: '', lang: 'ur' },
+  ];
+  s.projects = [
+    { id: 'p1', name: 'Ahmed ka Ghar', ownerId: 'o1', contractAmount: 1000000, startDate: '2026-12-01', status: 'active', notes: '' },
+    { id: 'p2', name: 'Fatima ka Ghar', ownerId: 'o2', contractAmount: 500000, startDate: '2026-12-01', status: 'active', notes: '' },
+  ];
+  s.workers = [
+    { id: 'w1', name: 'Rashid Mistri', phone: '', type: 'mistri', projectId: 'p1', kind: 'daily', dailyRate: 1500, lang: 'ur' },
+    { id: 'w2', name: 'Ali Mazdoor', phone: '', type: 'mazdoor', projectId: 'p2', kind: 'daily', dailyRate: 1000, lang: 'ur' },
+  ];
+  s.attendance = [
+    { id: 'a1', workerId: 'w1', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1500, amount: 1500 },
+    { id: 'a2', workerId: 'w1', projectId: 'p1', date: '2026-12-11', status: 'half', rateUsed: 1500, amount: 750 },
+    { id: 'a3', workerId: 'w2', projectId: 'p2', date: '2026-12-10', status: 'full', rateUsed: 1000, amount: 1000 },
+  ];
+  s.workerPayments = [
+    { id: 'wp1', workerId: 'w1', projectId: 'p1', date: '2026-12-12', amount: 2000, type: 'weekly', note: '', voided: false },
+    { id: 'wp2', workerId: 'w2', projectId: 'p2', date: '2026-12-12', amount: 400, type: 'advance', note: '', voided: false },
+  ];
+  s.ownerPayments = [
+    { id: 'op1', projectId: 'p1', ownerId: 'o1', date: '2026-12-05', amount: 300000, method: 'Cash', note: '', voided: false },
+    { id: 'op2', projectId: 'p2', ownerId: 'o2', date: '2026-12-06', amount: 100000, method: 'Bank', note: '', voided: false },
+  ];
+  s.expenses = [
+    { id: 'e1', projectId: 'p1', date: '2026-12-07', category: 'Cement', amount: 50000, note: '', voided: false },
+    { id: 'e2', projectId: 'p2', date: '2026-12-07', category: 'Steel', amount: 20000, note: '', voided: false },
+  ];
+  return s;
+}
+
+describe('Site-wise system (v1.7.0) — har makan alag', () => {
+  it('members sirf apni site ke', () => {
+    const s = twoSites();
+    expect(siteMembers(s, 'p1').map(w => w.name)).toEqual(['Rashid Mistri']);
+    expect(siteMembers(s, 'p2').map(w => w.name)).toEqual(['Ali Mazdoor']);
+  });
+
+  it('totals alag alag: dihaadi, kamai, diya, baqaya mix nahi', () => {
+    const s = twoSites();
+    const t1 = laborTotals(s, 'p1'); const t2 = laborTotals(s, 'p2');
+    expect(t1.all).toMatchObject({ dihaadi: 1.5, earned: 2250, paid: 2000, baqaya: 250, count: 1 });
+    expect(t2.all).toMatchObject({ dihaadi: 1, earned: 1000, paid: 400, baqaya: 600, count: 1 });
+    expect(laborTotals(s).all.earned).toBe(3250); // kul phir bhi sahi
+  });
+
+  it('site summary: malik se mila + baqaya lena har makan ka alag', () => {
+    const s = twoSites();
+    const a = siteSummary(s, s.projects[0]); const b = siteSummary(s, s.projects[1]);
+    expect(a).toMatchObject({ received: 300000, remaining: 700000, memberCount: 1, paidToMembers: 2000, baqayaMembers: 250, material: 50000 });
+    expect(b).toMatchObject({ received: 100000, remaining: 400000, memberCount: 1, paidToMembers: 400, baqayaMembers: 600, material: 20000 });
+    expect(a.owner?.name).toBe('Ahmed Malik'); expect(b.owner?.name).toBe('Fatima Malik');
+  });
+
+  it('Sab ki Haazri sirf chuni site ke member', () => {
+    const s = twoSites();
+    expect(defaultBatchRows(s, '2026-12-13', 'p1').map(r => r.workerId)).toEqual(['w1']);
+    expect(defaultBatchRows(s, '2026-12-13', 'p2').map(r => r.workerId)).toEqual(['w2']);
+  });
+
+  it('monthly report + ageing site ke hisaab se', () => {
+    const s = twoSites();
+    expect(monthlyReport(s, '2026-12', 'p1')).toMatchObject({ cashIn: 300000, labor: 2250, material: 50000 });
+    expect(monthlyReport(s, '2026-12', 'p2')).toMatchObject({ cashIn: 100000, labor: 1000, material: 20000 });
+    const age1 = ageingReport(s, '2026-12-20', 'p1').map(r => r.name);
+    expect(age1).toContain('Rashid Mistri'); expect(age1).not.toContain('Ali Mazdoor');
+    expect(age1).toContain('Ahmed Malik'); expect(age1).not.toContain('Fatima Malik');
+  });
+
+  it('Excel: har makan ki alag sheet, sirf usi ke member + malik ke paisay', () => {
+    const s = twoSites();
+    const sheets = buildExcelSheets(s);
+    expect(sheets.map(x => x.name)).toEqual(['Summary', 'Ahmed ka Ghar', 'Fatima ka Ghar', '_data']);
+    const ahmed = sheets[1].rows.map(r => r.join('|')).join('\n');
+    const fatima = sheets[2].rows.map(r => r.join('|')).join('\n');
+    expect(ahmed).toContain('Rashid Mistri'); expect(ahmed).not.toContain('Ali Mazdoor');
+    expect(fatima).toContain('Ali Mazdoor'); expect(fatima).not.toContain('Rashid Mistri');
+    // malik se aa chuke paisay + baqaya lena sheet mein number ke saath
+    expect(sheets[1].rows.find(r => String(r[0]).includes('Received from owner'))?.[1]).toBe(300000);
+    expect(sheets[1].rows.find(r => String(r[0]).includes('Remaining to receive'))?.[1]).toBe(700000);
+    expect(sheets[2].rows.find(r => String(r[0]).includes('Received from owner'))?.[1]).toBe(100000);
+    // member ka pay kiya + rehta hai
+    const rashid = sheets[1].rows.find(r => r[0] === 'Rashid Mistri');
+    expect(rashid?.[6]).toBe(2000); expect(rashid?.[7]).toBe(250);
+    const ali = sheets[2].rows.find(r => r[0] === 'Ali Mazdoor');
+    expect(ali?.[6]).toBe(400); expect(ali?.[7]).toBe(600);
+    // Summary har makan ek line
+    expect(sheets[0].rows).toHaveLength(4);
+  });
+
+  it('migration: purana record site se jud jaye, hisaab ek rupiya na badle', () => {
+    const s = twoSites();
+    const before1 = workerLedger(s, 'w1').balance;
+    const before2 = workerLedger(s, 'w2').balance;
+    // purane data jaisa: kuch record ka projectId khali/ghalat
+    s.attendance[0].projectId = ''; s.workerPayments[1].projectId = 'ghalat';
+    s.ownerPayments[0].projectId = ''; s.expenses[1].projectId = '';
+    const fixed = ensureSiteLinks(s);
+    expect(fixed).toBeGreaterThanOrEqual(4);
+    expect(s.attendance[0].projectId).toBe('p1');       // bande ki site
+    expect(s.workerPayments[1].projectId).toBe('p2');   // bande ki site
+    expect(s.ownerPayments[0].projectId).toBe('p1');    // malik ki site
+    expect(workerLedger(s, 'w1').balance).toBe(before1);
+    expect(workerLedger(s, 'w2').balance).toBe(before2);
+    expect(laborTotals(s, 'p1').all.earned).toBe(2250);
+    // normalizeState bhi migration chalata hai (load/restore par)
+    const raw = twoSites(); raw.attendance[2].projectId = '';
+    expect(normalizeState(raw).attendance[2].projectId).toBe('p2');
+  });
+});

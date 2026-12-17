@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
 import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
-import { DEFAULT_TEMPLATES, attendanceAmount } from './logic';
+import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
 class TdkDb extends Dexie {
@@ -112,6 +112,7 @@ export function normalizeState(raw: Partial<AppState>): AppState {
     if (!Array.isArray(s[k])) (s as unknown as Record<string, unknown>)[k] = [];
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};
+  ensureSiteLinks(s); // v1.7.0 site-wise: purane record apni site se jud jayein, hisaab same
   return s;
 }
 

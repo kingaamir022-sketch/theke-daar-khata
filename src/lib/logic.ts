@@ -139,10 +139,11 @@ export interface LaborTotal { dihaadi: number; earned: number; paid: number; baq
  * Removed (archived) people, suppliers, contract workers and voided
  * attendance/payments are NEVER included.
  */
-export function laborTotals(state: AppState): { all: LaborTotal; mistri: LaborTotal; mazdoor: LaborTotal } {
+export function laborTotals(state: AppState, projectId?: string): { all: LaborTotal; mistri: LaborTotal; mazdoor: LaborTotal } {
   const mk = (): LaborTotal => ({ dihaadi: 0, earned: 0, paid: 0, baqaya: 0, otHours: 0, count: 0 });
   const mistri = mk(); const mazdoor = mk();
   for (const w of activeWorkers(state)) {
+    if (projectId && w.projectId !== projectId) continue; // sirf is makan ke member
     if (w.kind !== 'daily' || w.type === 'supplier') continue;
     const led = workerLedger(state, w.id);
     const t = w.type === 'mistri' ? mistri : mazdoor;
@@ -479,14 +480,14 @@ export interface BatchAttPlan {
 }
 
 /** Everyone who can appear in the one-click list: active daily mistri + mazdoor/helper. */
-export const batchAttendanceWorkers = (state: AppState) =>
-  activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier');
+export const batchAttendanceWorkers = (state: AppState, projectId?: string) =>
+  activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
 
 /** Default rows for a date: everyone marked; status prefilled from that day's
  *  saved record (Full/Half/Absent as-is; overtime/leave/etc kept as-is so an
  *  untouched apply changes nothing), otherwise Full. */
-export function defaultBatchRows(state: AppState, date: string): BatchAttRow[] {
-  return batchAttendanceWorkers(state).map(w => {
+export function defaultBatchRows(state: AppState, date: string, projectId?: string): BatchAttRow[] {
+  return batchAttendanceWorkers(state, projectId).map(w => {
     const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
     return { workerId: w.id, marked: true, status: rec?.status ?? 'full' };
   });
@@ -569,6 +570,52 @@ export function undoBatchAttendance(state: AppState, snapshot: BatchAttSnapshot[
     n++;
   }
   return n;
+}
+
+
+/** Is makan (site) ke member — sirf yahi log is site ki har list mein aayenge. */
+export const siteMembers = (state: AppState, projectId: string) =>
+  activeWorkers(state).filter(w => w.projectId === projectId);
+
+/** Ek makan ka poora khulasa: malik se mila/baqaya lena, members ka diya/baqaya, kharcha. */
+export function siteSummary(state: AppState, project: Project) {
+  const tot = projectTotals(state, project);
+  const labor = laborTotals(state, project.id);
+  const members = siteMembers(state, project.id);
+  return {
+    project, owner: state.owners.find(o => o.id === project.ownerId),
+    contractTotal: tot.contractTotal, received: tot.received, remaining: tot.remaining,
+    laborCost: tot.labor, material: tot.material, profit: tot.profit,
+    memberCount: members.filter(w => w.type !== 'supplier').length,
+    mistriCount: members.filter(w => w.type === 'mistri').length,
+    mazdoorCount: members.filter(w => w.type === 'mazdoor' || w.type === 'helper').length,
+    dihaadi: labor.all.dihaadi, wages: labor.all.earned, paidToMembers: labor.all.paid, baqayaMembers: labor.all.baqaya,
+  };
+}
+
+/**
+ * Site-wise migration (v1.7.0): purane data mein jis record ka projectId
+ * khali/ghalat ho, usay us ke bande ki site se jod do (member ki apni site,
+ * malik ki pehli site, warna pehli site). Raqam/hisaab ek rupiya nahi
+ * badalta — sirf link theek hota hai. Kitne record jode, woh gin kar deta hai.
+ */
+export function ensureSiteLinks(state: AppState): number {
+  if (!state.projects.length) return 0;
+  const valid = new Set(state.projects.map(p => p.id));
+  const first = state.projects[0].id;
+  let fixed = 0;
+  for (const w of state.workers) if (!valid.has(w.projectId)) { w.projectId = first; fixed++; }
+  const workerSite = (id: string) => state.workers.find(w => w.id === id)?.projectId ?? first;
+  for (const a of state.attendance) if (!valid.has(a.projectId)) { a.projectId = workerSite(a.workerId); fixed++; }
+  for (const p of state.workerPayments) if (!valid.has(p.projectId)) { p.projectId = workerSite(p.workerId); fixed++; }
+  for (const n of state.naapEntries ?? []) if (!valid.has(n.projectId)) { n.projectId = workerSite(n.workerId); fixed++; }
+  for (const p of state.ownerPayments) if (!valid.has(p.projectId)) {
+    p.projectId = state.projects.find(pr => pr.ownerId === p.ownerId)?.id ?? first; fixed++;
+  }
+  for (const list of [state.expenses, state.variations, state.installments, state.sitePhotos, state.payRuns, state.stockEntries]) {
+    for (const r of list ?? []) if (!valid.has(r.projectId)) { r.projectId = first; fixed++; }
+  }
+  return fixed;
 }
 
 /** Retention on owner billing: held = payments × pct% − released (pct 0 = OFF, default). */
@@ -798,9 +845,10 @@ export function musterRoll(state: AppState, projectId: string, month: string) {
 export function ageingBucket(ageDays: number): string {
   return ageDays <= 7 ? '0–7' : ageDays <= 30 ? '8–30' : ageDays <= 60 ? '31–60' : '60+';
 }
-export function ageingReport(state: AppState, todayStr: string) {
+export function ageingReport(state: AppState, todayStr: string, projectId?: string) {
   const out: { personId: string; name: string; kind: string; balance: number; oldestUnpaid: string; ageDays: number; bucket: string }[] = [];
   for (const w of activeWorkers(state)) {
+    if (projectId && w.projectId !== projectId) continue;
     const t = buildLedgerRows(state, w.id);
     if (t.balance <= 0) continue;
     // Oldest date where the running balance first went positive and never came back to 0.
@@ -813,9 +861,11 @@ export function ageingReport(state: AppState, todayStr: string) {
     out.push({ personId: w.id, name: w.name, kind: w.type, balance: t.balance, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
   }
   for (const o of activeOwners(state)) {
-    const remaining = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
+    const ownProjects = state.projects.filter(p => p.ownerId === o.id && (!projectId || p.id === projectId));
+    if (projectId && !ownProjects.length) continue;
+    const remaining = sum(ownProjects.map(p => projectTotals(state, p).remaining));
     if (remaining <= 0) continue;
-    const oldest = state.projects.filter(p => p.ownerId === o.id).map(p => p.startDate).sort()[0] ?? todayStr;
+    const oldest = ownProjects.map(p => p.startDate).sort()[0] ?? todayStr;
     const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00Z').getTime() - new Date(oldest + 'T00:00:00Z').getTime()) / 86400000));
     out.push({ personId: o.id, name: o.name, kind: 'owner', balance: remaining, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
   }
