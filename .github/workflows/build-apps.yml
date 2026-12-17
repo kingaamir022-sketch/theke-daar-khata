@@ -145,6 +145,13 @@ jobs:
             echo "::error::Khatarnak permission merged manifest mein hai. FAIL."
             exit 1
           fi
+          # debuggable: false ya absent dono theek (release build khud
+          # false rakhta hai; hardcode karne par lint HardcodedDebugMode
+          # FAIL karta hai), lekin true ho to lazmi FAIL.
+          if grep -q 'android:debuggable="true"' "$MERGED"; then
+            echo "::error::android:debuggable=true merged manifest mein hai. FAIL."
+            exit 1
+          fi
           grep -q 'android:allowBackup="false"' "$MERGED" || { echo "::error::allowBackup=false nahi hai"; exit 1; }
           grep -q 'android:usesCleartextTraffic="false"' "$MERGED" || { echo "::error::usesCleartextTraffic=false nahi hai"; exit 1; }
           echo "Merged manifest SECURITY OK: install permission nahi, permissions minimal, backup/cleartext band."
