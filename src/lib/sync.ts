@@ -1,4 +1,5 @@
 import type { AppState } from './types';
+import { pkStamp } from './types';
 import { waNumber } from './logic';
 
 /**
@@ -15,7 +16,7 @@ export function syncStatus(supabaseUrl: string, supabaseAnonKey: string, pending
   return {
     connected: true, pendingChanges,
     message: lastSyncAt
-      ? `Supabase keys mojood hain. Aakhri sync: ${lastSyncAt.slice(0, 16).replace('T', ' ')}. "Sync now" dabayein.`
+      ? `Supabase keys mojood hain. Aakhri sync: ${pkStamp(lastSyncAt)}. "Sync now" dabayein.`
       : 'Supabase keys mojood hain. Pehli sync ke liye "Sync now" dabayein (schema.sql pehle Supabase mein chalana zaroori hai).',
   };
 }

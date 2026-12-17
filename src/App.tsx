@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
-import { uid, today } from './lib/types';
+import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
 import { activeOwners, activeWorkers, ageingReport, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
-import { APP_VERSION, checkForUpdate, currentPlatform, shouldAutoCheck, type UpdateInfo } from './lib/version';
+import { APP_VERSION, checkForUpdate, currentPlatform, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, type UpdateInfo } from './lib/version';
+import { chooseInstallFlow, hasNativeInstaller, nativeCanInstall, nativeDownloadAndInstall, openNativeInstallSettings } from './lib/installer';
 import { Icon, Logo, Avatar } from './icons';
 
 type Tab = 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
@@ -47,7 +48,9 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine);
   const [ledgerPerson, setLedgerPerson] = useState<string>('');
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(() => {
-    try { const raw = localStorage.getItem('tdk-update-info'); return raw ? JSON.parse(raw) as UpdateInfo : null; }
+    // Purani install ka cached "update" banner update ke baad chipka na rahe:
+    // cached version current se nayi na ho to foran "latest" kar do.
+    try { const raw = localStorage.getItem('tdk-update-info'); return raw ? sanitizeCachedUpdate(JSON.parse(raw) as UpdateInfo) : null; }
     catch { return null; }
   });
   const [updateDismissed, setUpdateDismissed] = useState(false);
@@ -59,10 +62,19 @@ export default function App() {
   useEffect(() => {
     try {
       const dismissed = localStorage.getItem('tdk-update-dismissed');
-      const cached = localStorage.getItem('tdk-update-info');
-      if (dismissed && cached && (JSON.parse(cached) as UpdateInfo).version === dismissed) setUpdateDismissed(true);
+      const cachedRaw = localStorage.getItem('tdk-update-info');
+      const cached = cachedRaw ? sanitizeCachedUpdate(JSON.parse(cachedRaw) as UpdateInfo) : null;
+      // Update ho chuka hai to purana cached banner + dismiss saaf, aur
+      // 6-hour throttle ke bawajood ek fresh check (notification hat jaye).
+      const staleCache = !!cachedRaw && cached?.status !== (JSON.parse(cachedRaw) as UpdateInfo).status;
+      if (staleCache) {
+        localStorage.setItem('tdk-update-info', JSON.stringify(cached));
+        localStorage.removeItem('tdk-update-dismissed');
+        localStorage.removeItem('tdk-last-update-check');
+      }
+      if (!staleCache && dismissed && cached?.version === dismissed) setUpdateDismissed(true);
       const last = Number(localStorage.getItem('tdk-last-update-check') || 0);
-      if (!shouldAutoCheck(last)) return;
+      if (!staleCache && !shouldAutoCheck(last)) return;
       localStorage.setItem('tdk-last-update-check', String(Date.now()));
       checkForUpdate().then(info => {
         if (info.status === 'unknown') return;
@@ -210,22 +222,59 @@ type Ctx = {
   updateDismissed: boolean; dismissUpdate: () => void;
 };
 
-/** One-tap update button: instant feedback, second tap ignored while the
- *  download starts, re-enabled later in case the download failed. */
+/** One-tap update button.
+ *  Android app ke andar: APK app cache mein download ho kar seedha
+ *  installer khulta hai (permission loop khatam). Permission na mili ho
+ *  to pehle Urdu guide sheet: Settings kholo, Allow ON, Back, Install.
+ *  Browser/PC par purana download link. Instant feedback, double-tap safe. */
 function UpdateButton({ info, L, showToast }: { info: UpdateInfo; L: ReturnType<typeof t>; showToast: (m: string) => void }) {
   const [busy, setBusy] = useState(false);
+  const [guide, setGuide] = useState(false);
   const isWeb = info.platform === 'web' || !info.url;
+
+  const nativeInstall = async () => {
+    setBusy(true); showToast(L.installStarting);
+    const ok = await nativeDownloadAndInstall(info.url!);
+    if (!ok) showToast(L.installFailed);
+    setTimeout(() => setBusy(false), 15000);
+  };
+  const start = async () => {
+    if (busy) return;
+    if (isWeb) { setBusy(true); location.reload(); return; }
+    const native = hasNativeInstaller();
+    const can = native ? await nativeCanInstall() : null;
+    const flow = chooseInstallFlow({ platform: info.platform, nativeInstaller: native, canInstall: can, hasUrl: !!info.url });
+    if (flow === 'native-guide') { setGuide(true); return; }
+    if (flow === 'native-install') { void nativeInstall(); return; }
+    setBusy(true);
+    window.open(info.url, '_blank', 'noopener');
+    showToast(L.updateDownloading);
+    setTimeout(() => setBusy(false), 12000);
+  };
   return (
-    <button className="btn btn-accent" disabled={busy} onClick={() => {
-      if (busy) return;
-      setBusy(true);
-      if (isWeb) { location.reload(); return; }
-      window.open(info.url, '_blank', 'noopener');
-      showToast(L.updateDownloading);
-      setTimeout(() => setBusy(false), 12000);
-    }}>
-      <Icon name="download" />{busy ? L.updateDownloading : isWeb ? L.refreshNow : `${L.updateNow} — v${info.version}`}
-    </button>
+    <>
+      <button className="btn btn-accent" disabled={busy} onClick={() => void start()}>
+        <Icon name="download" />{busy ? L.installStarting : isWeb ? L.refreshNow : `${L.updateNow} — v${info.version}`}
+      </button>
+      {guide && (
+        <div className="sheet-overlay" role="dialog" aria-modal="true" onClick={() => setGuide(false)}>
+          <div className="sheet-card" onClick={e => e.stopPropagation()}>
+            <h3><Icon name="settings" />{L.installGuideTitle}</h3>
+            <p>{L.installGuideBody}</p>
+            <div className="row wrap mt">
+              <button className="btn btn-primary" onClick={() => void openNativeInstallSettings()}>
+                <Icon name="settings" />{L.openSettings}</button>
+              <button className="btn btn-accent" disabled={busy} onClick={async () => {
+                const can = await nativeCanInstall();
+                if (can) { setGuide(false); void nativeInstall(); }
+                else showToast(L.installGuideTitle);
+              }}><Icon name="download" />{L.installNow}</button>
+              <button className="btn" onClick={() => setGuide(false)}>{L.close}</button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
   );
 }
 
@@ -356,7 +405,12 @@ function Home(c: Ctx) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const attToday = state.attendance.filter(a => a.date === td && !a.voided && a.status !== 'absent').length;
+  const attRowsToday = state.attendance.filter(a => a.date === td && !a.voided);
+  const attToday = attRowsToday.filter(a => a.status !== 'absent').length;
+  const fullToday = attRowsToday.filter(a => ['full', 'double', 'overtime'].includes(a.status)).length;
+  const halfToday = attRowsToday.filter(a => ['half', 'fraction'].includes(a.status)).length;
+  const absentToday = attRowsToday.filter(a => ['absent', 'leave', 'holiday', 'weeklyoff'].includes(a.status)).length;
+  const dihaadiToday = sum(attRowsToday.map(a => a.amount));
   const cashIn = sum(state.ownerPayments.filter(p => p.date === td && !p.voided).map(p => p.amount));
   const cashOut = sum(state.workerPayments.filter(p => p.date === td && !p.voided).map(p => p.amount))
     + sum(state.expenses.filter(e => e.date === td && !e.voided).map(e => e.amount));
@@ -368,12 +422,16 @@ function Home(c: Ctx) {
   const upcoming = state.installments.filter(i => !i.paid && i.dueDate >= td).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   return (
     <div>
-      {c.updateInfo?.status === 'update' && !c.updateDismissed && <UpdateBanner {...c} />}
+      {shouldShowUpdateBanner(c.updateInfo, c.updateDismissed ? c.updateInfo?.version : null) && <UpdateBanner {...c} />}
       <div className="greeting-block">
         <h2 className="greeting">{L.greeting}</h2>
         {state.profile.businessName && <div className="greeting-name">{state.profile.businessName}</div>}
       </div>
-      <p className="date-line num">{new Date().toLocaleDateString(state.settings.lang === 'ur' ? 'ur-PK' : 'en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
+      <div className="today-head">
+        <div className="today-day">{weekdayName(td, state.settings.lang)}</div>
+        <div className="today-date num">{new Date().toLocaleDateString(state.settings.lang === 'ur' ? 'ur-PK' : 'en-GB', { timeZone: PK_TZ, day: 'numeric', month: 'long', year: 'numeric' })}</div>
+        <span className="chip chip-green">{L.pkDate}</span>
+      </div>
       <SiteChips {...c} />
       <section className="hero">
         <div className="hero-label"><Icon name="hand" size={19} />{L.toReceive}</div>
@@ -387,6 +445,12 @@ function Home(c: Ctx) {
           <div className="hero-stat"><div className="hs-label"><Icon name="arrowUp" size={16} />{L.cashOut}</div>
             <div className="hs-value amber">{fmtRs(cashOut)}</div></div>
         </div>
+      </section>
+      <section className="today-strip" aria-label={L.todayAtt}>
+        <div className="ts-cell ts-full"><span className="ts-num num">{fullToday}</span><span className="ts-label">{L.full}</span></div>
+        <div className="ts-cell ts-half"><span className="ts-num num">{halfToday}</span><span className="ts-label">{L.half}</span></div>
+        <div className="ts-cell ts-absent"><span className="ts-num num">{absentToday}</span><span className="ts-label">{L.absent}</span></div>
+        <div className="ts-cell ts-amt"><span className="ts-num num">{fmtRs(dihaadiToday)}</span><span className="ts-label">{L.aajDihaadi}</span></div>
       </section>
       <div className="quick-grid">
         <button className="quick-tile" onClick={() => c.setTab('attendance')}>
@@ -450,7 +514,7 @@ function Home(c: Ctx) {
           <div key={a.id} className="activity-row">
             <span className="activity-ico"><Icon name={a.action.includes('payment') ? 'wallet' : a.action.includes('attendance') ? 'check' : a.action.includes('message') ? 'chat' : 'file'} size={20} /></span>
             <span className="grow">{a.detail || a.action}</span>
-            <span className="muted small num">{a.at.slice(0, 10)}</span>
+            <span className="muted small num">{pkDateOf(a.at)}</span>
           </div>))}
         {!state.audit.length && <p className="muted">{L.empty}</p>}
       </div>
@@ -518,6 +582,7 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
         <input className="input num" type="date" style={{ maxWidth: 210 }} value={date} onChange={e => e.target.value && changeDate(e.target.value)} />
         <button className="btn btn-sm" onClick={() => changeDate(today())}>{L.today}</button>
         <span className="chip chip-blue">{fmtDateWeek(date, state.settings.lang)}</span>
+        <span className="chip chip-green">{L.pkDate}</span>
       </div>
       <div className="row wrap mb">
         <button className="btn btn-sm" disabled={c.role === 'viewer'} onClick={() => setRows(rs => rs.map(r => ({ ...r, marked: true })))}>✓ {L.markAll}</button>
@@ -651,7 +716,7 @@ function RemovedView(c: Ctx) {
               <b>{it.person || it.label}</b>
               {it.date && <div className="small muted num">{it.date} · {weekdayName(it.date, state.settings.lang)}</div>}
               <div className="small muted">{(it.collection === 'workers' || it.collection === 'owners') ? L.removePerson : it.label}{it.detail ? ` — ${it.detail}` : ''}{it.amount ? ` · ${L.baqaya} ${fmtRs(it.amount)}` : ''}</div>
-              {it.voidedAt && <div className="small muted num">{L.removedBy} {it.voidedAt.slice(0, 16).replace('T', ' ')}</div>}
+              {it.voidedAt && <div className="small muted num">{L.removedBy} {pkStamp(it.voidedAt)}</div>}
             </div>
             <span className="chip chip-red">{L.void}</span>
           </div>
@@ -817,7 +882,7 @@ function AttendanceView(c: Ctx) {
   const removedCount = removedItems(state).length;
   const workers = activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!site || w.projectId === site.id));
   const dayTotal = attendanceDayTotal(state, date, site?.id);
-  const shift = (days: number) => { const d = new Date(date); d.setDate(d.getDate() + days); setDate(d.toISOString().slice(0, 10)); };
+  const shift = (days: number) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); setDate(d.toISOString().slice(0, 10)); };
 
   const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string; substituteName?: string } = {}) => {
     const w = state.workers.find(x => x.id === workerId)!;
@@ -849,7 +914,7 @@ function AttendanceView(c: Ctx) {
   };
   const markAllFull = () => workers.forEach(w => setStatus(w.id, 'full'));
   const copyYesterday = () => {
-    const y = new Date(date); y.setDate(y.getDate() - 1); const yd = y.toISOString().slice(0, 10);
+    const y = new Date(date + 'T00:00:00Z'); y.setUTCDate(y.getUTCDate() - 1); const yd = y.toISOString().slice(0, 10);
     let n = 0;
     workers.forEach(w => { const prev = state.attendance.find(a => a.workerId === w.id && a.date === yd && !a.voided); if (prev) { setStatus(w.id, prev.status, { fraction: prev.fraction, overtimeHours: prev.overtimeHours }); n++; } });
     c.showToast(n ? `✓ ${n}` : L.empty);
@@ -871,6 +936,7 @@ function AttendanceView(c: Ctx) {
         <button className="icon-btn" aria-label="next day" onClick={() => shift(1)}>›</button>
         <button className="btn btn-sm" onClick={() => setDate(today())}>{L.today}</button>
         <span className="chip chip-blue">{fmtDateWeek(date, state.settings.lang)}</span>
+        <span className="chip chip-green">{L.pkDate}</span>
       </div>
       <div className="row wrap mb">
         <button className="btn btn-primary" onClick={markAllFull}><Icon name="check" />{L.markAllFull}</button>
@@ -1777,7 +1843,7 @@ function SendQueue(c: Ctx) {
         <div className="card mb"><h3><Icon name="calendar" />{L.scheduled}</h3>
           {state.scheduledMessages.filter(x => x.status === 'scheduled').map(x => (
             <div key={x.id} className="row wrap mb">
-              <span className="grow"><b>{x.personName}</b> · <span className="num">{x.sendAt.slice(0, 16).replace('T', ' ')} · {weekdayName(x.sendAt.slice(0, 10), state.settings.lang)}</span>
+              <span className="grow"><b>{x.personName}</b> · <span className="num">{pkStamp(x.sendAt)} · {weekdayName(pkDateOf(x.sendAt), state.settings.lang)}</span>
                 {x.sendAt <= new Date().toISOString() && <span className="chip chip-red"> {L.dueSoon}</span>}</span>
               <button className="btn btn-sm btn-primary" onClick={() => {
                 setQueue([{ personId: x.personId, name: x.personName, phone: x.phone, text: x.text, status: 'pending' }]);
@@ -2158,13 +2224,13 @@ function Report(c: Ctx) {
         <input className="input mb" placeholder={L.search} value={search} onChange={e => setSearch(e.target.value)} />
         {state.messageLog.filter(m => !search || (m.personName + m.text).toLowerCase().includes(search.toLowerCase())).slice(0, 30).map(m => (
           <div key={m.id} className="mb"><span className="chip">{m.status}</span> <b>{m.personName}</b>
-            <span className="muted small num"> {m.at.slice(0, 16).replace('T', ' ')}</span>
+            <span className="muted small num"> {pkStamp(m.at)}</span>
             <pre className="small" style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: '.3rem 0' }}>{m.text}</pre></div>
         ))}
         {!state.messageLog.length && <p className="muted">{L.empty}</p>}
       </div>
       <div className="card"><h3>{L.audit}</h3>
-        {state.audit.slice(0, 40).map(a => <p key={a.id} className="small"><span className="muted num">{a.at.slice(0, 16).replace('T', ' ')}</span> — {a.detail || a.action}
+        {state.audit.slice(0, 40).map(a => <p key={a.id} className="small"><span className="muted num">{pkStamp(a.at)}</span> — {a.detail || a.action}
           {a.oldValue && <> · <span className="num">{a.oldValue} → {a.newValue}</span></>}</p>)}
       </div>
     </div>
@@ -2192,6 +2258,7 @@ function Settings(c: Ctx) {
           {c.updateInfo?.status === 'update' && <> · <span className="chip chip-amber">{L.updateAvailable} — <span className="num">v{c.updateInfo.version}</span></span></>}
         </p>
         {platform === 'web' && c.updateInfo?.status !== 'update' && <p className="small muted">{L.upToDate} ✓</p>}
+        <p className="small muted">{L.firstInstallGuide}</p>
         {updateMsg && <p className="small" role="status">{updateMsg}</p>}
         <div className="row wrap">
           {c.updateInfo?.status === 'update'
@@ -2339,7 +2406,7 @@ function Settings(c: Ctx) {
         </div>
         <h3 className="mt"><Icon name="database" />{L.autoBackup}</h3>
         {backups.length ? backups.map(b => (
-          <div key={b.key} className="row wrap mb"><span className="grow num">{b.key.replace('auto-backup-', '')} · {b.at.slice(11, 16)}</span>
+          <div key={b.key} className="row wrap mb"><span className="grow num">{b.key.replace('auto-backup-', '')} · {pkStamp(b.at).slice(11, 16)}</span>
             <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={async () => {
               const restored = await loadAutoBackup(b.key);
               if (restored && confirm(L.restore + ' ' + b.key + '?')) {
@@ -2368,7 +2435,7 @@ function Settings(c: Ctx) {
             }
             c.showToast((res.ok ? '✓ ' : '✗ ') + res.message);
           }}><Icon name="cloud" />{L.syncNow}</button>
-          {state.lastSyncAt && <span className="small muted num">{state.lastSyncAt.slice(0, 16).replace('T', ' ')}</span>}
+          {state.lastSyncAt && <span className="small muted num">{pkStamp(state.lastSyncAt)}</span>}
         </div>
         <label className="f">{L.whatsappMode}</label>
         <div className="row wrap">

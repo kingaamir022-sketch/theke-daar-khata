@@ -1,6 +1,6 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
-import { uid, today } from './types';
+import { pkToday, uid, today } from './types';
 import { DEFAULT_TEMPLATES, attendanceAmount } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
@@ -56,7 +56,7 @@ export function emptyState(): AppState {
   };
 }
 
-const d = (offset: number) => { const x = new Date(); x.setDate(x.getDate() + offset); return x.toISOString().slice(0, 10); };
+const d = (offset: number) => { const x = new Date(pkToday() + 'T00:00:00Z'); x.setUTCDate(x.getUTCDate() + offset); return x.toISOString().slice(0, 10); };
 
 /** Seed demo data (spec §11): 1 owner, 1 site, 1 mistri 1500, 2 mazdoor 1000, half days included. */
 export function demoState(): AppState {
@@ -113,7 +113,7 @@ export function normalizeState(raw: Partial<AppState>): AppState {
 const BACKUP_PREFIX = 'auto-backup-';
 /** Automatic local backup snapshot: once per day, keep the last 7. */
 export async function autoBackup(state: AppState): Promise<void> {
-  const day = new Date().toISOString().slice(0, 10);
+  const day = pkToday();
   try {
     if (lsGet('tdk-last-auto-backup') === day) return;
     await withTimeout(db.kv.put({ key: BACKUP_PREFIX + day, value: { at: new Date().toISOString(), state } }), 2500);

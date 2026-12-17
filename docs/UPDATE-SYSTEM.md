@@ -51,3 +51,24 @@ Is ke baad har update ek click mein oopar lagegi, data safe rahega.
 2. `src/lib/version.ts` mein `APP_VERSION` bhi wahi karen (test yaad dilayega).
 3. Push karen — CI APK/EXE bana kar Release `v1.2.0` publish kar dega.
 4. Users ko app mein banner nazar aayega; ek click update.
+
+## Install permission loop fix (v1.3.0, user: "bar bar permission wali screen")
+- Pehle update button sirf download link kholta tha — browser se download,
+  phir jis app se kholo usi ko "unknown apps" permission, loop ban jata tha.
+- Ab Android app ke andar native installer hai (`scripts/patch-android.mjs`
+  CI mein `cap add android` ke baad chalta hai): manifest mein
+  `REQUEST_INSTALL_PACKAGES`, FileProvider
+  (`com.thekedarkhata.app.fileprovider`), aur `UpdateInstallerPlugin` —
+  APK app cache mein download ho kar seedha Android Install screen khulti hai.
+- Permission na mili ho to app Urdu guide sheet dikhati hai aur seedha isi
+  app ki unknown-apps Settings kholti hai: "Allow from this source" ON →
+  Back → Install. **Yeh ek dafa phone par user ko khud karna hai** —
+  Android ki security hai, code se ON nahi ho sakta. Ek dafa ke baad
+  har update seedha Install screen par jayegi.
+- Pehli manual install: APK Chrome se download + Chrome se hi open;
+  dialog ke Settings se Chrome Allow; Samsung Auto Blocker OFF.
+  Yahi guide app ki Settings → App Update card mein bhi hai.
+- Update ho jane ke baad banner hat jata hai: cached purana "update"
+  state current version se compare ho kar saaf ho jata hai
+  (`sanitizeCachedUpdate`), "Baad mein" dismiss sirf usi version ke liye.
+- CI merged manifest mein permission + FileProvider grep se verify karta hai.

@@ -84,4 +84,21 @@ export interface AppState {
   payRuns: PayRun[]; naapEntries: NaapEntry[]; stockEntries: StockEntry[];
 }
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
-export const today = () => new Date().toISOString().slice(0, 10);
+/**
+ * Pakistan date — hamesha Asia/Karachi (PKT, UTC+5), device ki timezone/date
+ * kuch bhi ho (PC ya mobile). Attendance, dashboard "aaj", payment form
+ * defaults — sab isi se chalte hain.
+ */
+export const PK_TZ = 'Asia/Karachi';
+const pkDateFmt = new Intl.DateTimeFormat('en-CA', { timeZone: PK_TZ, year: 'numeric', month: '2-digit', day: '2-digit' });
+const pkStampFmt = new Intl.DateTimeFormat('en-CA', { timeZone: PK_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+/** Kisi bhi instant ki Pakistan date (YYYY-MM-DD). */
+export const pkDateOf = (when: Date | string): string => pkDateFmt.format(typeof when === 'string' ? new Date(when) : when);
+/** Aaj ki Pakistan date (YYYY-MM-DD) — device timezone se azad. */
+export const pkToday = (now: Date = new Date()): string => pkDateOf(now);
+/** ISO timestamp ko Pakistan date+time mein dikhao: "2026-12-17 01:30". */
+export const pkStamp = (iso: string): string => {
+  const parts = Object.fromEntries(pkStampFmt.formatToParts(new Date(iso)).map(p => [p.type, p.value]));
+  return `${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`;
+};
+export const today = () => pkToday();

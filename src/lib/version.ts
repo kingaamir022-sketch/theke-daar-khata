@@ -20,7 +20,7 @@
  */
 
 /** Bump together with package.json "version" for every release. */
-export const APP_VERSION = '1.2.0';
+export const APP_VERSION = '1.3.0';
 
 export const RELEASES_LATEST_API =
   'https://api.github.com/repos/kingaamir022-sketch/theke-daar-khata/releases/latest';
@@ -157,6 +157,34 @@ export async function checkForUpdate(
   } catch {
     return { status: 'unknown', platform };
   }
+}
+
+/**
+ * Cached update state from a PREVIOUS install must never resurrect the
+ * banner after the user has updated: if the cached "update" version is
+ * not newer than the version now running, it becomes "latest" (banner
+ * gone, Settings honestly shows up-to-date). User rule 2026-12-16:
+ * "jab update ho jaye to update wala notification hat jaye."
+ */
+export function sanitizeCachedUpdate(
+  info: UpdateInfo | null | undefined,
+  current: string = APP_VERSION,
+): UpdateInfo | null {
+  if (!info || typeof info !== 'object') return null;
+  if (info.status === 'update' && (!info.version || !isNewerVersion(info.version, current))) {
+    return { status: 'latest', version: current, platform: info.platform ?? 'web' };
+  }
+  return info;
+}
+
+/** Banner sirf tab, jab waqai nayi version ho aur usi version ko dismiss na kiya ho. */
+export function shouldShowUpdateBanner(
+  info: UpdateInfo | null | undefined,
+  dismissedVersion: string | null | undefined,
+  current: string = APP_VERSION,
+): boolean {
+  const clean = sanitizeCachedUpdate(info, current);
+  return !!clean && clean.status === 'update' && !!clean.version && clean.version !== dismissedVersion;
 }
 
 /** Throttle for the silent launch check. */

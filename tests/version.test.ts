@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 import {
   APP_VERSION, checkForUpdate, compareVersions, detectPlatform, evaluateRelease,
-  isNewerVersion, parseVersion, pickAsset, shouldAutoCheck, UPDATE_CHECK_INTERVAL_MS,
+  isNewerVersion, parseVersion, pickAsset, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS,
 } from '../src/lib/version';
 
 const assets = [
@@ -99,5 +99,35 @@ describe('auto-check throttle', () => {
     expect(shouldAutoCheck(0, now)).toBe(true);
     expect(shouldAutoCheck(now - 1000, now)).toBe(false);
     expect(shouldAutoCheck(now - UPDATE_CHECK_INTERVAL_MS, now)).toBe(true);
+  });
+});
+
+describe('update ke baad banner hat jaye (user rule 2026-12-16)', () => {
+  const upd = (version: string) => ({ status: 'update' as const, version, url: 'https://example.test/app.apk', platform: 'android' as const });
+  it('latest = current version -> banner nahi, latest status', () => {
+    expect(evaluateRelease(release('v1.3.0'), 'android', '1.3.0').status).toBe('latest');
+    expect(shouldShowUpdateBanner(upd('1.3.0'), null, '1.3.0')).toBe(false);
+  });
+  it('latest purana -> banner nahi', () => {
+    expect(evaluateRelease(release('v1.2.0'), 'android', '1.3.0').status).toBe('latest');
+    expect(shouldShowUpdateBanner(upd('1.2.0'), null, '1.3.0')).toBe(false);
+  });
+  it('latest naya -> banner aye', () => {
+    expect(shouldShowUpdateBanner(upd('1.4.0'), null, '1.3.0')).toBe(true);
+  });
+  it('update ke baad purani cached state ke saath bhi banner nahi', () => {
+    // v1.2.0 par banner cache hua, user ne update karke v1.3.0 laga liya
+    const cached = upd('1.3.0');
+    expect(sanitizeCachedUpdate(cached, '1.3.0')?.status).toBe('latest');
+    expect(shouldShowUpdateBanner(cached, null, '1.3.0')).toBe(false);
+    // cached us se bhi purana
+    expect(sanitizeCachedUpdate(upd('1.2.0'), '1.3.0')?.status).toBe('latest');
+    // waqai nayi cached update mehfooz rahe
+    expect(sanitizeCachedUpdate(upd('1.4.0'), '1.3.0')?.status).toBe('update');
+    expect(sanitizeCachedUpdate(null, '1.3.0')).toBeNull();
+  });
+  it('"Baad mein" dismiss sirf usi version ke liye', () => {
+    expect(shouldShowUpdateBanner(upd('1.4.0'), '1.4.0', '1.3.0')).toBe(false);
+    expect(shouldShowUpdateBanner(upd('1.5.0'), '1.4.0', '1.3.0')).toBe(true);
   });
 });

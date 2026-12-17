@@ -767,3 +767,91 @@ input[type="file"].input::file-selector-button{background:linear-gradient(135deg
 .sab-total{position:static;margin-top:14px}
 .sab-apply{width:100%;min-height:64px;font-size:21px;font-weight:800;border-radius:18px;margin-top:12px;
   display:flex;align-items:center;justify-content:center;gap:.6rem}
+
+/* ===== Design iteration 4: best look (v1.3.0) — Today dashboard + poori app polish ===== */
+:root{--radius:22px}
+.card{border-radius:22px;padding:18px}
+.btn{min-height:54px;border-radius:16px}
+.btn-sm{min-height:46px}
+.input{min-height:54px;border-radius:16px;font-size:18.5px}
+.chip{padding:.2rem .8rem;font-size:14.5px}
+.section-title{letter-spacing:0}
+
+/* Today head: bara weekday + Pakistan date */
+.today-head{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:2px 0 14px;
+  padding:14px 18px;border-radius:20px;border:1.5px solid #A7F3D0;
+  background:linear-gradient(120deg,#ECFDF5,#FFFBEB 58%,#EFF6FF);
+  box-shadow:0 16px 34px -22px rgba(6,95,82,.65)}
+[data-theme="dark"] .today-head{background:linear-gradient(120deg,#0B3833,#2A2110 58%,#12284F);border-color:#14532D}
+.today-day{font-family:"Noto Nastaliq Urdu","Inter",serif;font-size:30px;font-weight:800;line-height:1.75;
+  background:linear-gradient(90deg,#065F52,#0B7A6B 65%,#B45309);-webkit-background-clip:text;background-clip:text;color:transparent}
+[dir="ltr"] .today-day{font-family:"Inter",sans-serif;font-size:27px;line-height:1.25}
+[data-theme="dark"] .today-day{background:linear-gradient(90deg,#ECFDF5,#5EEAD4 65%,#FCD34D);-webkit-background-clip:text;background-clip:text;color:transparent}
+.today-date{font-size:18px;font-weight:800;color:var(--text)}
+.today-head .chip{margin-inline-start:auto}
+
+/* Hero: bara, saaf hierarchy */
+.hero{border-radius:28px;padding:22px 22px 18px}
+.hero-label{font-size:16.5px}
+.hero-amount{font-size:clamp(36px,11vw,52px)}
+.hero-sub{font-size:15.5px;padding:5px 16px}
+.hero-grid{margin-top:18px;padding-top:16px}
+.hero-stat .hs-label{font-size:13.5px}
+.hero-stat .hs-value{font-size:clamp(16px,5vw,22px)}
+
+/* Aaj ki haazri strip: Full / Half / Absent / aaj ki dihaadi */
+.today-strip{display:grid;grid-template-columns:repeat(4,1fr);gap:10px;margin-bottom:16px}
+.ts-cell{border-radius:18px;padding:12px 6px 10px;text-align:center;border:1.5px solid;min-width:0;
+  box-shadow:0 14px 28px -20px rgba(6,95,82,.7)}
+.ts-num{display:block;font-family:"Inter",sans-serif;font-weight:800;line-height:1.25;white-space:nowrap;
+  font-size:clamp(19px,6vw,27px);direction:ltr;unicode-bidi:embed}
+.ts-label{display:block;font-size:14.5px;font-weight:700;line-height:1.75;overflow-wrap:anywhere}
+.ts-full{background:linear-gradient(155deg,#D1FAE5,#ECFDF5);border-color:#6EE7B7;color:#065F46}
+.ts-half{background:linear-gradient(155deg,#FEF3C7,#FFFBEB);border-color:#FCD34D;color:#92400E}
+.ts-absent{background:linear-gradient(155deg,#FFE4E6,#FFF1F2);border-color:#FDA4AF;color:#9F1239}
+.ts-amt{background:linear-gradient(155deg,#CCFBF1,#F0FDF9);border-color:#5EEAD4;color:#065F52}
+.ts-amt .ts-num{font-size:clamp(13.5px,4.2vw,21px);padding-top:5px}
+[data-theme="dark"] .ts-full{background:linear-gradient(155deg,#0B3D28,#0B2033);color:#A7F3D0}
+[data-theme="dark"] .ts-half{background:linear-gradient(155deg,#453008,#0B2033);color:#FDE68A}
+[data-theme="dark"] .ts-absent{background:linear-gradient(155deg,#451224,#0B2033);color:#FECDD3}
+[data-theme="dark"] .ts-amt{background:linear-gradient(155deg,#0B3833,#0B2033);color:#99F6E4}
+@media(max-width:380px){.today-strip{gap:7px}.ts-label{font-size:13px}}
+
+/* Quick tiles + sab haazri */
+.quick-tile{min-height:118px;border-radius:22px;font-size:18.5px}
+.quick-tile .well{width:54px;height:54px;border-radius:17px}
+.sab-haazri-btn{min-height:68px;font-size:22px;border-radius:20px}
+
+/* Haazri / Log / Report / Settings polish */
+.att-card{border-radius:22px;padding:18px}
+.att-btn{min-height:60px;border-radius:16px;font-size:17px}
+.date-bar .input{font-size:18px}
+.person-card{gap:14px}
+.avatar{width:52px;height:52px;border-radius:16px}
+.pay-box{border-radius:20px}
+.stat-grid{gap:12px}
+table{font-size:16px}
+th{font-size:14px}
+.msg-preview{font-size:17.5px}
+.bottomnav button{min-height:60px;font-size:14px}
+.bottomnav button.active{border-radius:16px}
+.side-btn{min-height:56px;border-radius:16px}
+.update-banner{border-radius:20px;padding:16px 18px}
+.sab-row{border-radius:18px;padding:14px 12px}
+.sab-btn{min-height:54px}
+@media(max-width:380px){
+  .card{padding:15px}
+  .hero{padding:19px 16px 15px}
+  .today-head{padding:12px 14px}
+  .today-day{font-size:26px}
+}
+
+/* Install guide sheet (permission ek dafa) */
+.sheet-overlay{position:fixed;inset:0;z-index:90;background:rgba(4,32,28,.55);backdrop-filter:blur(4px);
+  display:flex;align-items:flex-end;justify-content:center;padding:14px}
+.sheet-card{width:100%;max-width:560px;border-radius:24px;padding:20px 20px 16px;
+  background:var(--card-grad);border:1.5px solid #A7F3D0;box-shadow:var(--shadow-lg);
+  animation:page-in .25s ease;max-height:88vh;overflow-y:auto}
+.sheet-card h3{display:flex;align-items:center;gap:.55rem}
+.sheet-card .btn{min-height:56px;flex:1 1 150px}
+@media(min-width:700px){.sheet-overlay{align-items:center}}

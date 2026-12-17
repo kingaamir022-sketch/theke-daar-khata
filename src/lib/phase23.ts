@@ -1,4 +1,5 @@
 import type { AppState, Installment, QuotationItem, Role } from './types';
+import { pkDateOf } from './types';
 import { projectTotals, sum, workerLedger } from './logic';
 
 /* ---------- Roles (Phase 3): Owner full; Munshi adds entries only; Viewer read-only ---------- */
@@ -95,7 +96,7 @@ export function quotationTotals(items: QuotationItem[], discount = 0) {
 /* ---------- Reminders / installments (Phase 2+3) ---------- */
 const dayMs = 86400000;
 export const daysBetween = (a: string, b: string) =>
-  Math.round((new Date(b + 'T00:00:00').getTime() - new Date(a + 'T00:00:00').getTime()) / dayMs);
+  Math.round((new Date(b + 'T00:00:00Z').getTime() - new Date(a + 'T00:00:00Z').getTime()) / dayMs);
 export function installmentStatus(i: Installment, todayStr: string): 'paid' | 'overdue' | 'due-soon' | 'upcoming' {
   if (i.paid) return 'paid';
   const d = daysBetween(todayStr, i.dueDate);
@@ -107,7 +108,7 @@ export function installmentStatus(i: Installment, todayStr: string): 'paid' | 'o
 export function ownerReminderDue(remaining: number, lastSent: string | undefined, reminderDays: number, todayStr: string): boolean {
   if (remaining <= 0) return false;
   if (!lastSent) return true;
-  return daysBetween(lastSent.slice(0, 10), todayStr) >= reminderDays;
+  return daysBetween(pkDateOf(lastSent), todayStr) >= reminderDays;
 }
 export function dueReminders(state: AppState, todayStr: string) {
   const installments = state.installments

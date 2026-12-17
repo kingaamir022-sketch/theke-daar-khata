@@ -666,7 +666,7 @@ describe('badli banda — jagah par gaya, dihaadi asal ke khate mein (2026-12-15
 });
 
 describe('Sab ki Haazri — dashboard one-click batch', () => {
-  const DATE = '2026-12-16';
+  const DATE = '2027-06-15'; // demo seed se door ki tareekh — aaj ki date jo bhi ho, takrao nahi
   it('list mein sirf mistri + mazdoor; supplier/contract/removed nahi; sab marked Full default', () => {
     const s = demoState();
     const bilal = s.workers.find(w => w.name.includes('Bilal'))!;
@@ -728,7 +728,7 @@ describe('Sab ki Haazri — dashboard one-click batch', () => {
   it('locked date: poora batch ruk jata hai, kuch save nahi hota', () => {
     const s = demoState();
     const ali = s.workers.find(w => w.name.includes('Ali'))!;
-    s.settlements.push({ id: 'st1', workerId: ali.id, from: '2026-12-01', to: '2026-12-31', closedAt: DATE, unlocked: false });
+    s.settlements.push({ id: 'st1', workerId: ali.id, from: '2027-06-01', to: '2027-06-30', closedAt: DATE, unlocked: false });
     const before = s.attendance.length;
     const res = applyBatchAttendance(s, DATE, defaultBatchRows(s, DATE));
     expect(res.ok).toBe(false);

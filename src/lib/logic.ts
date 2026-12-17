@@ -1,5 +1,5 @@
 import type { AppState, Attendance, AttStatus, MsgLang, Project, RateHistory, TemplateKey, Worker } from './types';
-import { uid } from './types';
+import { pkDateOf, uid } from './types';
 
 /** Whole-rupee rounding (spec §12): fractions round to nearest rupee. */
 export const roundRs = (n: number) => Math.round(n);
@@ -285,11 +285,11 @@ export function removedItems(state: AppState): RemovedItem[] {
     items.push({ collection: 'stockEntries', id: e.id, date: e.date, person: '', label: e.item, detail: `${e.direction === 'in' ? 'In' : 'Out'} ${e.qty} ${e.unit}`, amount: e.qty * e.unitRate, voidedAt: voidedAt(e.item, e.date) });
   }
   for (const w of state.workers.filter(x => x.archived)) {
-    items.push({ collection: 'workers', id: w.id, date: (w.archivedAt ?? '').slice(0, 10), person: w.name, label: w.type, detail: '', amount: workerLedger(state, w.id).balance, voidedAt: w.archivedAt });
+    items.push({ collection: 'workers', id: w.id, date: w.archivedAt ? pkDateOf(w.archivedAt) : '', person: w.name, label: w.type, detail: '', amount: workerLedger(state, w.id).balance, voidedAt: w.archivedAt });
   }
   for (const o of state.owners.filter(x => x.archived)) {
     const remaining = sum(state.projects.filter(pr => pr.ownerId === o.id).map(pr => projectTotals(state, pr).remaining));
-    items.push({ collection: 'owners', id: o.id, date: (o.archivedAt ?? '').slice(0, 10), person: o.name, label: 'owner', detail: '', amount: remaining, voidedAt: o.archivedAt });
+    items.push({ collection: 'owners', id: o.id, date: o.archivedAt ? pkDateOf(o.archivedAt) : '', person: o.name, label: 'owner', detail: '', amount: remaining, voidedAt: o.archivedAt });
   }
   return items.sort((a, b) => b.date.localeCompare(a.date));
 }
@@ -760,14 +760,14 @@ export function ageingReport(state: AppState, todayStr: string) {
       if (r.balance > 0 && !r.voided) { oldest = r.date; break; }
     }
     if (!oldest) continue;
-    const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00').getTime() - new Date(oldest + 'T00:00:00').getTime()) / 86400000));
+    const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00Z').getTime() - new Date(oldest + 'T00:00:00Z').getTime()) / 86400000));
     out.push({ personId: w.id, name: w.name, kind: w.type, balance: t.balance, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
   }
   for (const o of activeOwners(state)) {
     const remaining = sum(state.projects.filter(p => p.ownerId === o.id).map(p => projectTotals(state, p).remaining));
     if (remaining <= 0) continue;
     const oldest = state.projects.filter(p => p.ownerId === o.id).map(p => p.startDate).sort()[0] ?? todayStr;
-    const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00').getTime() - new Date(oldest + 'T00:00:00').getTime()) / 86400000));
+    const age = Math.max(0, Math.round((new Date(todayStr + 'T00:00:00Z').getTime() - new Date(oldest + 'T00:00:00Z').getTime()) / 86400000));
     out.push({ personId: o.id, name: o.name, kind: 'owner', balance: remaining, oldestUnpaid: oldest, ageDays: age, bucket: ageingBucket(age) });
   }
   return out.sort((a, b) => b.ageDays - a.ageDays);
