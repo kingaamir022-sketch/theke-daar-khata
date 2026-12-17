@@ -4,7 +4,7 @@ import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
 import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
-import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, needsHostingLink, ONLINE_APP_URL, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
+import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
@@ -178,6 +178,7 @@ export default function App() {
     return true;
   };
   const runGmailSync = async (user: GmailUser) => {
+    if (needsEmailVerification(user)) { setSyncPhase('no-login'); return; } // tasdeeq se pehle sync nahi
     const cur = stateRef.current;
     if (!cur || syncingRef.current) return;
     if (!navigator.onLine) { setSyncPhase('waiting-net'); return; }
@@ -307,6 +308,11 @@ export default function App() {
   // Vexora-style login screen pehle (user order 2026-12-16): Continue
   // with Google, kisi bhi Gmail se; baghair login local rasta bhi hai,
   // maujooda data kabhi zaya nahi hota. Login yaad ho to seedha app.
+  if (needsEmailVerification(gmailUser)) {
+    return <VerifyEmailScreen L={L} email={gmailUser!.email} toast={toast}
+      onVerified={() => { setGmailUser(u => u ? { ...u, emailVerified: true } : u); setLoginGateDone(true); showToast(L.verifyOk); }}
+      onLogout={() => void gmailLogout()} />;
+  }
   if (!loginGateDone && !gmailUser) {
     return <LoginScreen L={L} appOwner={appOwnerOf(state)} gmailBusy={gmailBusy}
       authChecked={authChecked} hasData={hasRealData(state)}
@@ -552,11 +558,116 @@ function PinScreen({ title, appName, onPin, wrong, L }: {
   );
 }
 
+/** Email + password form (Login / Sign Up) — login screen aur Settings dono mein.
+ * Sign Up par Gmail par tasdeeqi email jati hai; tasdeeq ke baad hi login/sync. */
+function AuthForm({ L, showToast }: { L: ReturnType<typeof t>; showToast: (m: string) => void }) {
+  const [tab, setTab] = useState<'login' | 'signup'>('login');
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [pw, setPw] = useState('');
+  const [showPw, setShowPw] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState('');
+  const strength = passwordStrength(pw);
+  const submit = async () => {
+    if (busy) return;
+    setBusy(true); setErr('');
+    try {
+      if (tab === 'signup') await signUpWithEmail(name, email, pw);
+      else await signInWithEmail(email, pw);
+      // Auth state khud badlega: signup par tasdeeq screen, login par app.
+    } catch (e) { setErr(e instanceof Error ? e.message : 'Login nahi hua'); }
+    setBusy(false);
+  };
+  return (
+    <div className="auth-form">
+      <div className="auth-tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'login'} className={'auth-tab' + (tab === 'login' ? ' active' : '')}
+          onClick={() => { setTab('login'); setErr(''); }}>{L.authLoginTab}</button>
+        <button role="tab" aria-selected={tab === 'signup'} className={'auth-tab' + (tab === 'signup' ? ' active' : '')}
+          onClick={() => { setTab('signup'); setErr(''); }}>{L.authSignupTab}</button>
+      </div>
+      {tab === 'signup' && <p className="small muted">{L.authSignupHint}</p>}
+      {tab === 'signup' && (<>
+        <label className="f">{L.authName}</label>
+        <input className="input" value={name} onChange={e => setName(e.target.value)}
+          placeholder="Muhammad Aamir" autoComplete="name" />
+      </>)}
+      <label className="f">{L.authEmail}</label>
+      <input className="input num" dir="ltr" type="email" value={email}
+        onChange={e => setEmail(e.target.value)} placeholder="name@gmail.com" autoComplete="email" />
+      <label className="f">{tab === 'signup' ? L.authCreatePassword : L.authPassword}</label>
+      <div className="row" style={{ gap: 8 }}>
+        <input className="input num grow" dir="ltr" type={showPw ? 'text' : 'password'} value={pw}
+          onChange={e => setPw(e.target.value)}
+          autoComplete={tab === 'signup' ? 'new-password' : 'current-password'}
+          onKeyDown={e => { if (e.key === 'Enter') void submit(); }} />
+        <button className="btn btn-sm" type="button" onClick={() => setShowPw(v => !v)}>
+          {showPw ? L.authHidePw : L.authShowPw}</button>
+      </div>
+      {tab === 'signup' && pw.length > 0 && (
+        <div className="pw-strength" aria-live="polite">
+          <span className={'pw-bar s' + strength} />
+          <span className="small">{strength === 0 ? L.authPwWeak : strength === 1 ? L.authPwWeak : strength === 2 ? L.authPwOk : L.authPwStrong}</span>
+        </div>
+      )}
+      {err && <p className="neg auth-err" role="alert">{err}</p>}
+      <button className="btn btn-primary auth-submit" disabled={busy} onClick={() => void submit()}>
+        {busy ? L.gmailSyncing : tab === 'signup' ? L.authSignupBtn : L.authLoginBtn}</button>
+      {tab === 'login' && (
+        <button className="btn btn-sm auth-forgot" disabled={busy} onClick={async () => {
+          setErr('');
+          try { await sendPasswordReset(email); showToast(L.authResetSent); }
+          catch (e) { setErr(e instanceof Error ? e.message : 'Link nahi gaya'); }
+        }}>{L.authForgot}</button>
+      )}
+    </div>
+  );
+}
+
+/** Tasdeeq screen: Gmail par gayi email se tasdeeq, dobara bhejna, check. */
+function VerifyEmailScreen({ L, email, toast, onVerified, onLogout }: {
+  L: ReturnType<typeof t>; email: string; toast: string;
+  onVerified: () => void; onLogout: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState('');
+  return (
+    <div className="login-screen">
+      <div className="login-card">
+        <Logo size={84} />
+        <h1>{L.verifyTitle}</h1>
+        <p className="login-welcome num" dir="ltr">{email}</p>
+        <p className="small muted">{L.verifyBody}</p>
+        {msg && <p className="small" role="status" style={{ fontWeight: 700 }}>{msg}</p>}
+        <button className="btn btn-primary login-skip" disabled={busy} onClick={async () => {
+          setBusy(true); setMsg('');
+          try {
+            if (await refreshVerification()) onVerified();
+            else setMsg(L.verifyNotYet);
+          } catch (e) { setMsg(e instanceof Error ? e.message : L.verifyNotYet); }
+          setBusy(false);
+        }}>{busy ? L.loginChecking : L.verifyDoneBtn}</button>
+        <button className="btn" disabled={busy} onClick={async () => {
+          setBusy(true); setMsg('');
+          try { await resendVerification(); setMsg(L.verifyResent); }
+          catch (e) { setMsg(e instanceof Error ? e.message : 'Email nahi gayi'); }
+          setBusy(false);
+        }}>{L.verifyResend}</button>
+        <button className="btn btn-sm" disabled={busy} onClick={onLogout}>{L.gmailLogout}</button>
+        <p className="small muted num">Theke Daar Khata · {L.appVersion} v{APP_VERSION}</p>
+      </div>
+      {toast && <div className="toast">{toast}</div>}
+    </div>
+  );
+}
+
 function LoginScreen({ L, appOwner, gmailBusy, authChecked, hasData, onGmailLogin, onSkip, toast }: {
   L: ReturnType<typeof t>; appOwner: { name: string; email: string };
   gmailBusy: boolean; authChecked: boolean; hasData: boolean;
   onGmailLogin: () => void; onSkip: () => void; toast: string;
 }) {
+  const [localToast, setLocalToast] = useState('');
   return (
     <div className="login-screen">
       <div className="login-card">
@@ -570,6 +681,8 @@ function LoginScreen({ L, appOwner, gmailBusy, authChecked, hasData, onGmailLogi
             <div className="small muted num" dir="ltr">{appOwner.email}</div>
           </div>
         </div>
+        <AuthForm L={L} showToast={m => { setLocalToast(m); setTimeout(() => setLocalToast(''), 4000); }} />
+        <p className="small muted auth-or">{L.authOrGoogle}</p>
         <button className="btn gmail-btn gmail-btn-big login-google" disabled={gmailBusy} onClick={onGmailLogin}>
           <GoogleG size={26} />{gmailBusy ? L.gmailSyncing : L.gmailLoginBtn}</button>
         <p className="small muted">{L.loginAnyGmail}</p>
@@ -582,7 +695,7 @@ function LoginScreen({ L, appOwner, gmailBusy, authChecked, hasData, onGmailLogi
         <p className="small muted">{L.loginDataSafe}{hasData ? ' ✓' : ''}</p>
         <p className="small muted num">Theke Daar Khata · {L.appVersion} v{APP_VERSION}</p>
       </div>
-      {toast && <div className="toast">{toast}</div>}
+      {(toast || localToast) && <div className="toast">{toast || localToast}</div>}
     </div>
   );
 }
@@ -2687,6 +2800,8 @@ function GmailCard(c: Ctx) {
       ) : (
         <div>
           <p className="small"><span className="chip chip-amber">{L.gmailNoLogin}</span></p>
+          <AuthForm L={L} showToast={c.showToast} />
+          <p className="small muted auth-or">{L.authOrGoogle}</p>
           <button className="btn gmail-btn gmail-btn-big" disabled={c.gmailBusy} onClick={c.gmailLogin}>
             <GoogleG size={24} />{c.gmailBusy ? L.gmailSyncing : L.gmailLoginBtn}</button>
         </div>

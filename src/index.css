@@ -912,3 +912,22 @@ th{font-size:14px}
 .site-card-nums{display:block;margin-top:6px;line-height:2}
 .site-card-nums b{white-space:nowrap}
 .site-card .grow{flex:1 1 auto;min-width:0}
+
+/* Sign Up / Login tabs + password (v1.7.3) */
+.auth-form{width:100%;text-align:start;display:flex;flex-direction:column;gap:6px}
+.auth-tabs{display:flex;gap:8px;width:100%}
+.auth-tab{flex:1;min-height:52px;border-radius:14px;border:1.5px solid var(--border);
+  background:var(--surface-2,#f3f7f5);font:inherit;font-weight:800;cursor:pointer;color:inherit}
+.auth-tab.active{background:linear-gradient(135deg,#10B981,#0B7A6B);color:#fff;border-color:transparent}
+.auth-submit{width:100%;min-height:56px;font-size:1.02rem;margin-top:6px}
+.auth-forgot{align-self:center}
+.auth-or{margin:2px 0;text-align:center}
+.auth-err{font-weight:700;line-height:1.8}
+.pw-strength{display:flex;align-items:center;gap:10px}
+.pw-bar{height:8px;border-radius:99px;flex:1;background:var(--border);position:relative;overflow:hidden}
+.pw-bar::after{content:"";position:absolute;inset:0;transform-origin:left}
+.pw-bar.s0::after{transform:scaleX(.2);background:#DC2626}
+.pw-bar.s1::after{transform:scaleX(.45);background:#F59E0B}
+.pw-bar.s2::after{transform:scaleX(.72);background:#84CC16}
+.pw-bar.s3::after{transform:scaleX(1);background:#16A34A}
+[dir="rtl"] .pw-bar::after{transform-origin:right}

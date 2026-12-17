@@ -123,3 +123,39 @@ describe('v1.7.2 Firebase Hosting login link', () => {
       .not.toContain('purane link');
   });
 });
+
+import { isValidEmail, needsEmailVerification, passwordStrength, validateLogin, validateSignup } from '../src/lib/gmailSync';
+
+describe('Sign Up: Gmail + password + tasdeeq (v1.7.3)', () => {
+  it('validateSignup: naam/Gmail/password ki saaf wajah', () => {
+    expect(validateSignup('', 'a@gmail.com', 'secret1')).toContain('naam');
+    expect(validateSignup('Aamir', 'ghalat', 'secret1')).toContain('Gmail');
+    expect(validateSignup('Aamir', 'a@gmail.com', '123')).toContain('6');
+    expect(validateSignup('Aamir', 'a@gmail.com', 'secret1')).toBeNull();
+  });
+  it('validateLogin + isValidEmail', () => {
+    expect(isValidEmail('name@gmail.com')).toBe(true);
+    expect(isValidEmail('name@')).toBe(false);
+    expect(validateLogin('a@gmail.com', '')).toContain('Password');
+    expect(validateLogin('a@gmail.com', 'x')).toBeNull();
+  });
+  it('password mazbooti 0-3', () => {
+    expect(passwordStrength('123')).toBe(0);
+    expect(passwordStrength('abcdef')).toBe(1);
+    expect(passwordStrength('abc1234567')).toBe(3);
+  });
+  it('tasdeeq sirf email/password account par, Google par nahi', () => {
+    const base = { uid: 'u1', email: 'a@gmail.com', name: '', photo: '' };
+    expect(needsEmailVerification({ ...base, emailVerified: false, provider: 'password' })).toBe(true);
+    expect(needsEmailVerification({ ...base, emailVerified: true, provider: 'password' })).toBe(false);
+    expect(needsEmailVerification({ ...base, emailVerified: false, provider: 'google.com' })).toBe(false);
+    expect(needsEmailVerification(null)).toBe(false);
+  });
+  it('error paigham Urdu + code ke saath', () => {
+    expect(gmailErrorMessage({ code: 'auth/email-already-in-use' })).toContain('pehle se hai');
+    expect(gmailErrorMessage({ code: 'auth/email-already-in-use' })).toContain('auth/email-already-in-use');
+    expect(gmailErrorMessage({ code: 'auth/wrong-password' })).toContain('ghalat');
+    expect(gmailErrorMessage({ code: 'auth/weak-password' })).toContain('6');
+    expect(gmailErrorMessage({ code: 'auth/operation-not-allowed' })).toContain('Email/Password');
+  });
+});

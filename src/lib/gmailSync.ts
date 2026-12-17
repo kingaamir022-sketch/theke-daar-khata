@@ -2,6 +2,8 @@ import { initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   getAuth, browserLocalPersistence, setPersistence, onAuthStateChanged,
   getRedirectResult, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
+  createUserWithEmailAndPassword, signInWithEmailAndPassword,
+  sendEmailVerification, sendPasswordResetEmail, updateProfile, reload,
   signOut, type Auth, type User,
 } from 'firebase/auth';
 import { getFirestore, doc, getDoc, setDoc, type Firestore } from 'firebase/firestore';
@@ -34,7 +36,7 @@ export const FIREBASE_CONFIG = {
 /** Firestore doc ki hadd 1 MiB hai — is se bara snapshot push nahi hoga. */
 export const MAX_CLOUD_BYTES = 950_000;
 
-export interface GmailUser { uid: string; email: string; name: string; photo: string }
+export interface GmailUser { uid: string; email: string; name: string; photo: string; emailVerified: boolean; provider: string }
 
 /**
  * Koi bhi Gmail login ho sakti hai — owner Gmail tak mehdood NAHI
@@ -175,7 +177,14 @@ async function fb(): Promise<Fb> {
 }
 
 const toUser = (u: User | null): GmailUser | null =>
-  u ? { uid: u.uid, email: u.email ?? '', name: u.displayName ?? '', photo: u.photoURL ?? '' } : null;
+  u ? { uid: u.uid, email: u.email ?? '', name: u.displayName ?? '', photo: u.photoURL ?? '',
+        emailVerified: !!u.emailVerified,
+        provider: u.providerData?.[0]?.providerId ?? '' } : null;
+
+/** Email/password account hai aur Gmail tasdeeq baqi hai? */
+export function needsEmailVerification(u: GmailUser | null): boolean {
+  return !!u && u.provider === 'password' && !u.emailVerified;
+}
 
 /** Login state suno. Redirect se wapas aaye hon to woh bhi pakro. */
 export async function watchGmailUser(
@@ -205,13 +214,21 @@ export function gmailErrorMessage(e: unknown, host: string = typeof location !==
     'auth/popup-closed-by-user': 'Login wali window band ho gayi',
     'auth/cancelled-popup-request': 'Login wali window ruk gayi',
     'auth/unauthorized-domain': 'Is address se Gmail login ki ijazat nahi — online link ya phone app se login karein',
-    'auth/operation-not-allowed': 'Google login abhi on nahi hai',
+    'auth/operation-not-allowed': 'Yeh login tareeqa abhi on nahi hai (Firebase mein Email/Password on karna hai)',
     'auth/network-request-failed': 'Internet nahi hai — internet aane par login karein, hisaab is device par mehfooz hai',
     'auth/web-storage-unsupported': 'Browser ne login ki jagah rok di',
     'auth/internal-error': 'Login mein rukawat aa gayi',
     'auth/invalid-api-key': 'App ki Google setting mein masla hai',
     'auth/app-not-authorized': 'App ki Google setting mein masla hai',
     'auth/user-disabled': 'Yeh Gmail band hai',
+    'auth/email-already-in-use': 'Yeh Gmail pehle se hai — Login karein, ya Google wala button dabayein',
+    'auth/invalid-email': 'Gmail sahi likhein, jaisay name@gmail.com',
+    'auth/weak-password': 'Password kamzor hai — kam az kam 6 harf, number mila kar rakhein',
+    'auth/wrong-password': 'Password ghalat hai — dobara check karke likhein',
+    'auth/user-not-found': 'Is Gmail ka account nahi hai — pehle Sign Up karein',
+    'auth/invalid-credential': 'Gmail ya password ghalat hai — check karke dobara likhein',
+    'auth/too-many-requests': 'Boht zyada koshishein ho gayin — thodi der ruk kar dobara koshish karein',
+    'auth/missing-password': 'Password likhein',
   };
   // Cross-domain (github.io) par internal-error ka asal matlab:
   // browser ne redirect ke baad storage roka — naye link par login.
@@ -252,6 +269,90 @@ export async function signInWithGmail(): Promise<void> {
     }
     throw new Error(gmailErrorMessage(e));
   }
+}
+
+
+/* ---------- Sign Up / Login: Gmail + password + tasdeeqi email ----------
+ * User order 2026-12-17: "sign up wala gmail create password ur otp
+ * gmail par jay". Firebase email verification bhejta hai — Gmail par
+ * tasdeeqi link/code wala email jata hai, us par click karne se
+ * account tasdeeq ho jata hai, phir login. Har account ka data us ke
+ * apne users/{uid} mein alag; doosri device usi account se wahi data.
+ * NOTE: Firebase console mein Authentication -> Sign-in method ->
+ * Email/Password ON hona chahiye, warna auth/operation-not-allowed. */
+
+export const MIN_PASSWORD = 6;
+export function isValidEmail(email: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email.trim());
+}
+/** Password mazbooti 0-3 (kamzor / theek / mazboot). */
+export function passwordStrength(pw: string): 0 | 1 | 2 | 3 {
+  if (pw.length < MIN_PASSWORD) return 0;
+  let score = 1;
+  if (pw.length >= 10) score++;
+  if (/[0-9]/.test(pw) && /[a-zA-Z]/.test(pw)) score++;
+  return Math.min(3, score) as 0 | 1 | 2 | 3;
+}
+/** Sign-up form check — ghalti ho to saaf Urdu wajah, warna null. */
+export function validateSignup(name: string, email: string, pw: string): string | null {
+  if (!name.trim()) return 'Apna naam likhein';
+  if (!isValidEmail(email)) return 'Gmail sahi likhein, jaisay name@gmail.com';
+  if (pw.length < MIN_PASSWORD) return `Password kam az kam ${MIN_PASSWORD} harf ka rakhein`;
+  return null;
+}
+export function validateLogin(email: string, pw: string): string | null {
+  if (!isValidEmail(email)) return 'Gmail sahi likhein, jaisay name@gmail.com';
+  if (!pw) return 'Password likhein';
+  return null;
+}
+
+const verifySettings = () => ({ url: ONLINE_APP_URL, handleCodeInApp: false });
+
+/** Naya account banao + Gmail par tasdeeqi email bhejo. */
+export async function signUpWithEmail(name: string, email: string, pw: string): Promise<void> {
+  const bad = validateSignup(name, email, pw);
+  if (bad) throw new Error(bad);
+  const { auth } = await fb();
+  try {
+    const cred = await createUserWithEmailAndPassword(auth, email.trim(), pw);
+    try { await updateProfile(cred.user, { displayName: name.trim() }); } catch { /* naam optional */ }
+    await sendEmailVerification(cred.user, verifySettings());
+  } catch (e) { throw new Error(gmailErrorMessage(e)); }
+}
+
+/** Gmail + password se login. */
+export async function signInWithEmail(email: string, pw: string): Promise<void> {
+  const bad = validateLogin(email, pw);
+  if (bad) throw new Error(bad);
+  const { auth } = await fb();
+  try { await signInWithEmailAndPassword(auth, email.trim(), pw); }
+  catch (e) { throw new Error(gmailErrorMessage(e)); }
+}
+
+/** Tasdeeqi email dobara bhejo (login hue account par). */
+export async function resendVerification(): Promise<void> {
+  const { auth } = await fb();
+  if (!auth.currentUser) throw new Error('Pehle login karein, phir tasdeeqi email dobara bhejein');
+  try { await sendEmailVerification(auth.currentUser, verifySettings()); }
+  catch (e) { throw new Error(gmailErrorMessage(e)); }
+}
+
+/** "Tasdeeq kar li" check: account taza karke verified hai ya nahi. */
+export async function refreshVerification(): Promise<boolean> {
+  const { auth } = await fb();
+  if (!auth.currentUser) return false;
+  try {
+    await reload(auth.currentUser);
+    return !!auth.currentUser.emailVerified;
+  } catch (e) { throw new Error(gmailErrorMessage(e)); }
+}
+
+/** Password bhool gaye: Gmail par reset link bhejo. */
+export async function sendPasswordReset(email: string): Promise<void> {
+  if (!isValidEmail(email)) throw new Error('Gmail sahi likhein, jaisay name@gmail.com');
+  const { auth } = await fb();
+  try { await sendPasswordResetEmail(auth, email.trim(), verifySettings()); }
+  catch (e) { throw new Error(gmailErrorMessage(e)); }
 }
 
 export async function signOutGmail(): Promise<void> {
