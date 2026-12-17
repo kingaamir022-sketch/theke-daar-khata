@@ -1,7 +1,7 @@
 // Theke Daar Khata — Windows desktop app (Electron).
 // Loads the bundled web app (dist/) from disk so it works fully offline.
 // Data (IndexedDB/localStorage) persists in the app's userData folder.
-const { app, BrowserWindow, shell } = require('electron');
+const { app, BrowserWindow, shell, session } = require('electron');
 const path = require('path');
 
 const gotLock = app.requestSingleInstanceLock();
@@ -26,8 +26,12 @@ if (!gotLock) {
       title: 'Theke Daar Khata',
       autoHideMenuBar: true,
       backgroundColor: '#063F38',
-      webPreferences: { contextIsolation: true, nodeIntegration: false },
+      webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, webSecurity: true, allowRunningInsecureContent: false },
     });
+
+    // Koi permission (camera/mic/location) kabhi nahi — app ko zaroorat hi nahi.
+    session.defaultSession.setPermissionRequestHandler((_wc, _perm, cb) => cb(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
 
     // External links (WhatsApp wa.me, tel:, etc.) open in the default browser/app.
     win.webContents.setWindowOpenHandler(({ url }) => {

@@ -52,23 +52,28 @@ Is ke baad har update ek click mein oopar lagegi, data safe rahega.
 3. Push karen — CI APK/EXE bana kar Release `v1.2.0` publish kar dega.
 4. Users ko app mein banner nazar aayega; ek click update.
 
-## Install permission loop fix (v1.3.0, user: "bar bar permission wali screen")
-- Pehle update button sirf download link kholta tha — browser se download,
-  phir jis app se kholo usi ko "unknown apps" permission, loop ban jata tha.
-- Ab Android app ke andar native installer hai (`scripts/patch-android.mjs`
-  CI mein `cap add android` ke baad chalta hai): manifest mein
-  `REQUEST_INSTALL_PACKAGES`, FileProvider
-  (`com.thekedarkhata.app.fileprovider`), aur `UpdateInstallerPlugin` —
-  APK app cache mein download ho kar seedha Android Install screen khulti hai.
-- Permission na mili ho to app Urdu guide sheet dikhati hai aur seedha isi
-  app ki unknown-apps Settings kholti hai: "Allow from this source" ON →
-  Back → Install. **Yeh ek dafa phone par user ko khud karna hai** —
-  Android ki security hai, code se ON nahi ho sakta. Ek dafa ke baad
-  har update seedha Install screen par jayegi.
-- Pehli manual install: APK Chrome se download + Chrome se hi open;
-  dialog ke Settings se Chrome Allow; Samsung Auto Blocker OFF.
-  Yahi guide app ki Settings → App Update card mein bhi hai.
-- Update ho jane ke baad banner hat jata hai: cached purana "update"
-  state current version se compare ho kar saaf ho jata hai
-  (`sanitizeCachedUpdate`), "Baad mein" dismiss sirf usi version ke liye.
-- CI merged manifest mein permission + FileProvider grep se verify karta hai.
+## Play Protect "Harmful app blocked" fix + Hifazat (v1.5.0)
+- v1.3.0 ka native installer (`REQUEST_INSTALL_PACKAGES` permission)
+  Play Protect ko "harmful" laga — user screenshot 2026-12-16.
+  v1.5.0 mein woh permission aur installer plugin dono HATA diye.
+- Ab update Chrome se download hota hai, user Chrome se Open karke
+  Install karta hai; app ke andar Urdu 3-step guide sheet hai.
+  "Unknown apps" aye to dialog ke Settings se Chrome Allow (ek dafa).
+  Play Store par na hone se kabhi kabhi warning phir bhi aa sakti hai
+  ("Install anyway") — harmful-block wali bari wajah khatam hai.
+- App ki permissions: sirf INTERNET (+ ACCESS_NETWORK_STATE agar ho).
+  Camera/mic/location/contacts/storage/install — kuch nahi.
+  `scripts/patch-android.mjs` CI mein hardening lagata hai:
+  allowBackup=false, usesCleartextTraffic=false, networkSecurityConfig
+  (sirf HTTPS, sirf system CA), dataExtractionRules (sab exclude),
+  exported sirf launcher, WebView debugging/file-access band.
+- CI merged manifest verify karta hai ke REQUEST_INSTALL_PACKAGES
+  NAHI hai, saari permissions ki list log mein print hoti hai.
+- PIN: salted PBKDF2 hash, purana PIN pehli sahi entry par upgrade,
+  5 ghalat koshishon par 1 minute lock.
+- Backup/export/sync mein PIN hash, WhatsApp token, Supabase key kabhi
+  nahi jate. Password-wala AES-GCM encrypted backup bhi hai.
+  Restore par is device ke PIN/token mehfooz rehte hain.
+- Update sirf official GitHub release se (HTTPS, exact asset naam);
+  nakli link app nahi kholti. Supabase sync sirf HTTPS.
+- Update ho jane ke baad banner hat jata hai (`sanitizeCachedUpdate`).

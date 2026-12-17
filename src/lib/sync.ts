@@ -1,6 +1,7 @@
 import type { AppState } from './types';
 import { pkStamp } from './types';
 import { waNumber } from './logic';
+import { isHttpsUrl, sanitizeStateForExport } from './security';
 
 /**
  * Cloud sync (Supabase) + WhatsApp Business Cloud API (Mode B).
@@ -37,6 +38,8 @@ export async function supabaseSync(state: AppState): Promise<SyncResult> {
   const url = cleanUrl(state.settings.supabaseUrl);
   const key = state.settings.supabaseAnonKey.trim();
   if (!url || !key) return { ok: false, message: 'Supabase URL/key nahi hai — sync nahi hua, data local mehfooz hai.' };
+  // Cleartext (http) par hisaab/token kabhi nahi bhejna.
+  if (!isHttpsUrl(url)) return { ok: false, message: 'Supabase URL https:// se shuru hona chahiye — sync nahi hua, data local mehfooz hai.' };
   try {
     const getRes = await fetch(`${url}/rest/v1/app_state?id=eq.main&select=state,updated_at`, { headers: sbHeaders(key) });
     if (!getRes.ok) return { ok: false, message: `Supabase se parhna fail (${getRes.status}): ${(await getRes.text()).slice(0, 200)}` };
@@ -53,7 +56,8 @@ export async function supabaseSync(state: AppState): Promise<SyncResult> {
     const pushRes = await fetch(`${url}/rest/v1/app_state`, {
       method: 'POST',
       headers: { ...sbHeaders(key), Prefer: 'resolution=merge-duplicates' },
-      body: JSON.stringify({ id: 'main', state: { ...state, updatedAt: now, lastSyncAt: now, pendingChanges: 0 }, updated_at: now }),
+      // Secrets (PIN hash/token/key) cloud par kabhi nahi jate.
+      body: JSON.stringify({ id: 'main', state: { ...sanitizeStateForExport(state), updatedAt: now, lastSyncAt: now, pendingChanges: 0 }, updated_at: now }),
     });
     if (!pushRes.ok) return { ok: false, message: `Supabase par bhejna fail (${pushRes.status}): ${(await pushRes.text()).slice(0, 200)}` };
     return { ok: true, direction: 'push', message: 'Data cloud par bhej diya (push).' };

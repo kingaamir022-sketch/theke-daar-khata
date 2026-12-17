@@ -5,10 +5,11 @@ import {
   isNewerVersion, parseVersion, pickAsset, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS,
 } from '../src/lib/version';
 
+const DL = 'https://github.com/kingaamir022-sketch/theke-daar-khata/releases/download/v1.2.0';
 const assets = [
-  { name: 'Theke-Daar-Khata-Release.apk', browser_download_url: 'https://example.test/app.apk' },
-  { name: 'Theke-Daar-Khata-Portable-1.2.0.exe', browser_download_url: 'https://example.test/portable.exe' },
-  { name: 'Theke-Daar-Khata-Setup-1.2.0.exe', browser_download_url: 'https://example.test/setup.exe' },
+  { name: 'Theke-Daar-Khata-Release.apk', browser_download_url: `${DL}/Theke-Daar-Khata-Release.apk` },
+  { name: 'Theke-Daar-Khata-Portable-1.2.0.exe', browser_download_url: `${DL}/Theke-Daar-Khata-Portable-1.2.0.exe` },
+  { name: 'Theke-Daar-Khata-Setup-1.2.0.exe', browser_download_url: `${DL}/Theke-Daar-Khata-Setup-1.2.0.exe` },
 ];
 const release = (tag: string) => ({ tag_name: tag, body: 'notes', assets });
 
@@ -46,11 +47,11 @@ describe('platform + asset picking', () => {
     expect(detectPlatform({ userAgent: 'Mozilla (iPhone)' })).toBe('web');
   });
   it('picks APK for android and Setup (not Portable) for windows', () => {
-    expect(pickAsset(assets, 'android')).toBe('https://example.test/app.apk');
-    expect(pickAsset(assets, 'windows')).toBe('https://example.test/setup.exe');
+    expect(pickAsset(assets, 'android', '1.2.0')).toBe(`${DL}/Theke-Daar-Khata-Release.apk`);
+    expect(pickAsset(assets, 'windows', '1.2.0')).toBe(`${DL}/Theke-Daar-Khata-Setup-1.2.0.exe`);
     expect(pickAsset(assets, 'web')).toBeUndefined();
-    expect(pickAsset([], 'android')).toBeUndefined();
-    expect(pickAsset(undefined, 'windows')).toBeUndefined();
+    expect(pickAsset([], 'android', '1.2.0')).toBeUndefined();
+    expect(pickAsset(undefined, 'windows', '1.2.0')).toBeUndefined();
   });
 });
 
@@ -58,8 +59,8 @@ describe('release evaluation', () => {
   it('newer release -> update with platform download', () => {
     const a = evaluateRelease(release('v1.2.0'), 'android', '1.1.0');
     expect(a.status).toBe('update'); expect(a.version).toBe('1.2.0');
-    expect(a.url).toBe('https://example.test/app.apk');
-    expect(evaluateRelease(release('v1.2.0'), 'windows', '1.1.0').url).toBe('https://example.test/setup.exe');
+    expect(a.url).toBe(`${DL}/Theke-Daar-Khata-Release.apk`);
+    expect(evaluateRelease(release('v1.2.0'), 'windows', '1.1.0').url).toBe(`${DL}/Theke-Daar-Khata-Setup-1.2.0.exe`);
     const web = evaluateRelease(release('v1.2.0'), 'web', '1.1.0');
     expect(web.status).toBe('update'); expect(web.url).toBeUndefined();
   });
@@ -103,7 +104,7 @@ describe('auto-check throttle', () => {
 });
 
 describe('update ke baad banner hat jaye (user rule 2026-12-16)', () => {
-  const upd = (version: string) => ({ status: 'update' as const, version, url: 'https://example.test/app.apk', platform: 'android' as const });
+  const upd = (version: string) => ({ status: 'update' as const, version, url: `https://github.com/kingaamir022-sketch/theke-daar-khata/releases/download/v${version}/Theke-Daar-Khata-Release.apk`, platform: 'android' as const });
   it('latest = current version -> banner nahi, latest status', () => {
     expect(evaluateRelease(release('v1.3.0'), 'android', '1.3.0').status).toBe('latest');
     expect(shouldShowUpdateBanner(upd('1.3.0'), null, '1.3.0')).toBe(false);

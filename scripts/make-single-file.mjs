@@ -2,6 +2,7 @@
 // in a browser with no server/install: node scripts/make-single-file.mjs [out.html]
 // Run `npm run build` first. Font links stay external with graceful fallback.
 import { readFileSync, writeFileSync, readdirSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +17,11 @@ const js = readFileSync(join(dist, 'assets', jsFile), 'utf8').replace(/<\/script
 const css = readFileSync(join(dist, 'assets', cssFile), 'utf8');
 let html = readFileSync(join(dist, 'index.html'), 'utf8');
 
+// Single-file mein JS inline hai: CSP script-src 'self' ki jagah usi
+// script ka SHA-256 hash lagao — sirf yahi script chalegi, aur koi nahi.
+const scriptHash = createHash('sha256').update(`\n${js}\n`).digest('base64');
 html = html
+  .replace("script-src 'self'", () => `script-src 'sha256-${scriptHash}'`)
   .replace(/<link rel="manifest"[^>]*>\s*/g, '')
   .replace(/<link rel="icon"[^>]*>\s*/g, '')
   .replace(/<link rel="stylesheet"[^>]*>\s*/g, '')

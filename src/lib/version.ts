@@ -1,3 +1,5 @@
+import { isOfficialUpdateUrl } from './security';
+
 /**
  * In-app update system.
  *
@@ -20,7 +22,7 @@
  */
 
 /** Bump together with package.json "version" for every release. */
-export const APP_VERSION = '1.4.0';
+export const APP_VERSION = '1.5.0';
 
 export const RELEASES_LATEST_API =
   'https://api.github.com/repos/kingaamir022-sketch/theke-daar-khata/releases/latest';
@@ -106,18 +108,19 @@ export function currentPlatform(): UpdatePlatform {
 interface ReleaseAsset { name?: string; browser_download_url?: string }
 interface ReleaseJson { tag_name?: string; name?: string; body?: string; assets?: ReleaseAsset[] }
 
-/** Pick the download for a platform from a release's asset list. */
-export function pickAsset(assets: ReleaseAsset[] | undefined, platform: UpdatePlatform): string | undefined {
+/**
+ * Pick the download for a platform from a release's asset list.
+ * SECURITY: sirf official repo + exact version tag + exact asset naam
+ * qabool hai — nakli/badla hua link kabhi update nahi banta.
+ */
+export function pickAsset(
+  assets: ReleaseAsset[] | undefined,
+  platform: UpdatePlatform,
+  version?: string,
+): string | undefined {
   const list = (assets ?? []).filter(a => a?.browser_download_url && a?.name);
-  if (platform === 'android') {
-    return list.find(a => /\.apk$/i.test(a.name!))?.browser_download_url;
-  }
-  if (platform === 'windows') {
-    const exes = list.filter(a => /\.exe$/i.test(a.name!));
-    return (exes.find(a => /setup/i.test(a.name!)) ?? exes.find(a => !/portable/i.test(a.name!)) ?? exes[0])
-      ?.browser_download_url;
-  }
-  return undefined;
+  const official = list.filter(a => isOfficialUpdateUrl(a.browser_download_url, version, platform));
+  return official[0]?.browser_download_url;
 }
 
 /** Pure evaluation of a GitHub "latest release" JSON payload. */
@@ -130,7 +133,7 @@ export function evaluateRelease(
   const version = parseVersion(rel.tag_name) ? rel.tag_name!.trim().replace(/^v/i, '') : undefined;
   if (!version) return { status: 'unknown', platform };
   if (!isNewerVersion(version, current)) return { status: 'latest', version, platform };
-  const url = pickAsset(rel.assets, platform);
+  const url = pickAsset(rel.assets, platform, version);
   // A newer release without a download for this platform (or the web copy,
   // which refreshes itself) still counts as an update we can announce.
   return { status: 'update', version, url, notes: rel.body?.trim() || undefined, platform };
@@ -173,6 +176,11 @@ export function sanitizeCachedUpdate(
   if (!info || typeof info !== 'object') return null;
   if (info.status === 'update' && (!info.version || !isNewerVersion(info.version, current))) {
     return { status: 'latest', version: current, platform: info.platform ?? 'web' };
+  }
+  // Cached link official na ho to hata do — app nakli link nahi kholegi.
+  if (info.status === 'update' && info.url
+      && !isOfficialUpdateUrl(info.url, info.version, info.platform ?? 'web')) {
+    return { ...info, url: undefined };
   }
   return info;
 }

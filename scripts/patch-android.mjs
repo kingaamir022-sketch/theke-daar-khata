@@ -1,23 +1,29 @@
 /**
  * Patch the Capacitor-generated android/ project (CI runs `cap add android`
- * fresh every build) so in-app update installs properly instead of the
- * permission loop the user hit:
+ * fresh every build) — SECURITY HARDENING (v1.5.0).
  *
- *  1. REQUEST_INSTALL_PACKAGES permission in AndroidManifest.
- *  2. FileProvider (authority <applicationId>.fileprovider) + file_paths.xml
- *     so the downloaded APK in app cache can be handed to the installer.
- *  3. UpdateInstallerPlugin (custom Capacitor plugin):
- *     - canInstall()            -> packageManager.canRequestPackageInstalls()
- *     - openInstallSettings()   -> ACTION_MANAGE_UNKNOWN_APP_SOURCES for
- *                                  THIS app (the exact toggle screen)
- *     - downloadAndInstall(url) -> download APK to cache, then ACTION_VIEW
- *                                  install intent (package-archive MIME)
- *  4. MainActivity registers the plugin.
+ * Play Protect "Harmful app blocked" fix: v1.3.0 added
+ * REQUEST_INSTALL_PACKAGES + a native installer plugin; Play Protect flags
+ * apps that can install other apps as harmful. Both are REMOVED here.
+ * Updates now download via Chrome and the user installs from Chrome
+ * (in-app Urdu guide). The app keeps only INTERNET (+ network state).
+ *
+ * Hardening applied:
+ *  1. Strip every permission except INTERNET / ACCESS_NETWORK_STATE
+ *     (no camera, mic, location, contacts, storage, install-packages).
+ *  2. Remove our old FileProvider + UpdateInstallerPlugin if present.
+ *  3. allowBackup=false (adb/cloud backup se data churi nahi),
+ *     usesCleartextTraffic=false + networkSecurityConfig (sirf HTTPS,
+ *     sirf system CA — nakli certificate wala MITM nahi),
+ *     dataExtractionRules/fullBackupContent (sab exclude).
+ *  4. Exported components: sirf launcher activity exported, baqi sab false.
+ *  5. MainActivity: WebView debugging OFF, file access OFF,
+ *     mixed content kabhi nahi, safe browsing ON.
  *
  * Idempotent: safe to run twice. Fails loudly if the generated project
- * shape is not what we expect, so CI never ships a broken installer.
+ * shape is not what we expect, so CI never ships an unhardened APK.
  */
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const APP_ID = 'com.thekedarkhata.app';
@@ -26,7 +32,7 @@ const manifestPath = join(root, 'android/app/src/main/AndroidManifest.xml');
 const javaDir = join(root, 'android/app/src/main/java', ...APP_ID.split('.'));
 const mainActivityPath = join(javaDir, 'MainActivity.java');
 const pluginPath = join(javaDir, 'UpdateInstallerPlugin.java');
-const filePathsPath = join(root, 'android/app/src/main/res/xml/file_paths.xml');
+const xmlDir = join(root, 'android/app/src/main/res/xml');
 
 for (const p of [manifestPath, mainActivityPath]) {
   if (!existsSync(p)) {
@@ -35,164 +41,175 @@ for (const p of [manifestPath, mainActivityPath]) {
   }
 }
 
-/* 1+2. Manifest: permission + FileProvider */
+/* 1. Old installer plugin file hatao (agar purani build se reh gaya ho) */
+if (existsSync(pluginPath)) rmSync(pluginPath);
+const oldFilePaths = join(xmlDir, 'file_paths.xml');
+if (existsSync(oldFilePaths)) rmSync(oldFilePaths);
+
+/* 2. Manifest hardening */
 let manifest = readFileSync(manifestPath, 'utf8');
-if (!manifest.includes('REQUEST_INSTALL_PACKAGES')) {
+
+// 2a. Permissions: sirf allowlist rakho, baqi sab hatao
+const ALLOWED_PERMISSIONS = new Set([
+  'android.permission.INTERNET',
+  'android.permission.ACCESS_NETWORK_STATE',
+]);
+manifest = manifest.replace(
+  /[ \t]*<uses-permission[^>]*android:name="([^"]+)"[^>]*\/>\n?/g,
+  (whole, name) => (ALLOWED_PERMISSIONS.has(name) ? whole : ''),
+);
+// INTERNET lazmi hai (update check, WhatsApp) — na ho to add karo
+if (!manifest.includes('android.permission.INTERNET')) {
   manifest = manifest.replace(
     /(<manifest[^>]*>)/,
-    `$1\n    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />`,
+    `$1\n    <uses-permission android:name="android.permission.INTERNET" />`,
   );
 }
-if (!manifest.includes('.fileprovider')) {
-  const provider = `
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="\${applicationId}.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
-        </provider>`;
-  manifest = manifest.replace(/(\s*<\/application>)/, `${provider}$1`);
-}
-if (!manifest.includes('REQUEST_INSTALL_PACKAGES') || !manifest.includes('.fileprovider')) {
-  console.error('patch-android: manifest patch failed');
+
+// 2b. Purana FileProvider block hatao
+manifest = manifest.replace(
+  /[ \t]*<provider[^>]*\.fileprovider"[^>]*>[\s\S]*?<\/provider>\n?/g, '',
+);
+manifest = manifest.replace(
+  /[ \t]*<provider[^>]*\.fileprovider"[^>]*\/>\n?/g, '',
+);
+
+// 2c. Application attributes: backup band, cleartext band, NSC, extraction rules
+const setAppAttr = (xml, attr, value) => {
+  const re = new RegExp(`(<application[^>]*?)\\s+android:${attr}="[^"]*"`);
+  if (re.test(xml)) return xml.replace(re, `$1 android:${attr}="${value}"`);
+  return xml.replace(/<application/, `<application android:${attr}="${value}"`);
+};
+manifest = setAppAttr(manifest, 'allowBackup', 'false');
+manifest = setAppAttr(manifest, 'usesCleartextTraffic', 'false');
+manifest = setAppAttr(manifest, 'networkSecurityConfig', '@xml/network_security_config');
+manifest = setAppAttr(manifest, 'dataExtractionRules', '@xml/data_extraction_rules');
+manifest = setAppAttr(manifest, 'fullBackupContent', '@xml/backup_rules');
+manifest = setAppAttr(manifest, 'debuggable', 'false');
+
+// 2d. Exported: sirf launcher (MAIN/LAUNCHER intent-filter wali activity)
+//     exported=true, baqi har component exported=false.
+const setExported = (attrs, want) => (/android:exported="[^"]*"/.test(attrs)
+  ? attrs.replace(/android:exported="[^"]*"/, `android:exported="${want}"`)
+  : `${attrs} android:exported="${want}"`);
+// Paired tags (closing tag lazmi — warna lazy match sirf opening tag pakarta hai)
+manifest = manifest.replace(
+  /<(activity|activity-alias|service|receiver|provider)\b([^>]*[^/])>([\s\S]*?)<\/\1>/g,
+  (whole, tag, attrs, inner) => {
+    const isLauncher = tag.startsWith('activity')
+      && /android\.intent\.action\.MAIN/.test(inner)
+      && /android\.intent\.category\.LAUNCHER/.test(inner);
+    return `<${tag}${setExported(attrs, isLauncher ? 'true' : 'false')}>${inner}</${tag}>`;
+  },
+);
+// Self-closing tags: kabhi launcher nahi hote
+manifest = manifest.replace(
+  /<(activity|activity-alias|service|receiver|provider)\b([^>]*)\/>/g,
+  (whole, tag, attrs) => `<${tag}${setExported(attrs, 'false')}/>`,
+);
+
+if (manifest.includes('REQUEST_INSTALL_PACKAGES') || manifest.includes('.fileprovider')) {
+  console.error('patch-android: install permission/FileProvider ab bhi manifest mein hai — FAIL');
   process.exit(1);
 }
 writeFileSync(manifestPath, manifest);
 
-mkdirSync(dirname(filePathsPath), { recursive: true });
-writeFileSync(filePathsPath, `<?xml version="1.0" encoding="utf-8"?>
-<paths>
-    <cache-path name="updates" path="updates/" />
-    <files-path name="files" path="." />
-</paths>
+/* 3. Network security config: sirf HTTPS, sirf system certificates */
+mkdirSync(xmlDir, { recursive: true });
+writeFileSync(join(xmlDir, 'network_security_config.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<!-- Sirf HTTPS; user-installed (nakli) certificates qabool nahi. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>
+`);
+/* Backup/extraction: kuch bhi cloud backup ya device-transfer mein nahi. */
+writeFileSync(join(xmlDir, 'data_extraction_rules.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="root" path="." />
+        <exclude domain="file" path="." />
+        <exclude domain="database" path="." />
+        <exclude domain="sharedpref" path="." />
+        <exclude domain="external" path="." />
+    </device-transfer>
+</data-extraction-rules>
+`);
+writeFileSync(join(xmlDir, 'backup_rules.xml'), `<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="root" path="." />
+    <exclude domain="file" path="." />
+    <exclude domain="database" path="." />
+    <exclude domain="sharedpref" path="." />
+    <exclude domain="external" path="." />
+</full-backup-content>
 `);
 
-/* 3. Native plugin */
-writeFileSync(pluginPath, `package ${APP_ID};
-
-import android.content.Intent;
-import android.net.Uri;
-import android.os.Build;
-import android.provider.Settings;
-
-import androidx.core.content.FileProvider;
-
-import com.getcapacitor.JSObject;
-import com.getcapacitor.Plugin;
-import com.getcapacitor.PluginCall;
-import com.getcapacitor.PluginMethod;
-import com.getcapacitor.annotation.CapacitorPlugin;
-
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-
-/**
- * In-app update installer: downloads the release APK into app cache and
- * opens the Android installer directly (ACTION_VIEW, package-archive),
- * so the user sees the Install screen instead of a permission loop.
- */
-@CapacitorPlugin(name = "UpdateInstaller")
-public class UpdateInstallerPlugin extends Plugin {
-
-    @PluginMethod
-    public void canInstall(PluginCall call) {
-        JSObject ret = new JSObject();
-        boolean allowed = Build.VERSION.SDK_INT < Build.VERSION_CODES.O
-            || getContext().getPackageManager().canRequestPackageInstalls();
-        ret.put("allowed", allowed);
-        call.resolve(ret);
-    }
-
-    @PluginMethod
-    public void openInstallSettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(
-                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                Uri.parse("package:" + getContext().getPackageName()));
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            call.resolve();
-        } catch (Exception e) {
-            call.reject("settings-open-failed", e);
-        }
-    }
-
-    @PluginMethod
-    public void downloadAndInstall(PluginCall call) {
-        String url = call.getString("url");
-        if (url == null || url.isEmpty()) {
-            call.reject("url-missing");
-            return;
-        }
-        new Thread(() -> {
-            try {
-                File dir = new File(getContext().getCacheDir(), "updates");
-                if (!dir.exists()) dir.mkdirs();
-                File apk = new File(dir, "Theke-Daar-Khata-Update.apk");
-                HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                conn.setInstanceFollowRedirects(true);
-                conn.setConnectTimeout(30000);
-                conn.setReadTimeout(120000);
-                conn.connect();
-                if (conn.getResponseCode() != HttpURLConnection.HTTP_OK) {
-                    call.reject("download-http-" + conn.getResponseCode());
-                    return;
-                }
-                try (InputStream in = conn.getInputStream();
-                     FileOutputStream out = new FileOutputStream(apk)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
-                }
-                Uri uri = FileProvider.getUriForFile(
-                    getContext(), getContext().getPackageName() + ".fileprovider", apk);
-                Intent intent = new Intent(Intent.ACTION_VIEW);
-                intent.setDataAndType(uri, "application/vnd.android.package-archive");
-                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
-                    | Intent.FLAG_ACTIVITY_NEW_TASK);
-                getContext().startActivity(intent);
-                JSObject ret = new JSObject();
-                ret.put("path", apk.getAbsolutePath());
-                ret.put("size", apk.length());
-                call.resolve(ret);
-            } catch (Exception e) {
-                call.reject("install-failed", e);
-            }
-        }).start();
-    }
-}
-`);
-
-/* 4. Register plugin in MainActivity */
+/* 4. MainActivity: purani plugin registration hatao, WebView hardening lagao */
 let main = readFileSync(mainActivityPath, 'utf8');
-if (!main.includes('UpdateInstallerPlugin')) {
+main = main.replace(/[ \t]*registerPlugin\(UpdateInstallerPlugin\.class\);\n?/g, '');
+
+const HARDEN_MARKER = '// TDK-SECURITY-HARDENING v1.5.0';
+if (!main.includes(HARDEN_MARKER)) {
+  const hardening = `
+    ${HARDEN_MARKER}: WebView debugging/file-access band, mixed content kabhi nahi.
+    private void hardenWebView() {
+        android.webkit.WebView.setWebContentsDebuggingEnabled(false);
+        try {
+            android.webkit.WebView webView = getBridge().getWebView();
+            android.webkit.WebSettings s = webView.getSettings();
+            s.setAllowFileAccess(false);
+            s.setAllowFileAccessFromFileURLs(false);
+            s.setAllowUniversalAccessFromFileURLs(false);
+            s.setMixedContentMode(android.webkit.WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                s.setSafeBrowsingEnabled(true);
+            }
+        } catch (Exception ignored) {
+            // Bridge tayyar na ho to bhi app chale; manifest hardening phir bhi hai.
+        }
+    }
+`;
   if (/public class MainActivity extends BridgeActivity \{\s*\}/.test(main)) {
     main = main.replace(
       /public class MainActivity extends BridgeActivity \{\s*\}/,
       `public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(android.os.Bundle savedInstanceState) {
-        registerPlugin(UpdateInstallerPlugin.class);
         super.onCreate(savedInstanceState);
+        hardenWebView();
     }
-}`,
+${hardening}}`,
     );
   } else if (main.includes('super.onCreate(savedInstanceState);')) {
     main = main.replace(
       'super.onCreate(savedInstanceState);',
-      'registerPlugin(UpdateInstallerPlugin.class);\n        super.onCreate(savedInstanceState);',
+      'super.onCreate(savedInstanceState);\n        hardenWebView();',
     );
+    // class ke aakhri } se pehle method lagao
+    const idx = main.lastIndexOf('}');
+    main = main.slice(0, idx) + hardening + main.slice(idx);
   } else {
-    console.error('patch-android: MainActivity shape unexpected:\\n' + main);
+    console.error('patch-android: MainActivity shape unexpected:\n' + main);
     process.exit(1);
   }
-  writeFileSync(mainActivityPath, main);
 }
+if (main.includes('UpdateInstallerPlugin')) {
+  console.error('patch-android: UpdateInstallerPlugin ab bhi MainActivity mein hai — FAIL');
+  process.exit(1);
+}
+writeFileSync(mainActivityPath, main);
 
-console.log('patch-android: REQUEST_INSTALL_PACKAGES + FileProvider + UpdateInstallerPlugin OK');
+const perms = [...manifest.matchAll(/<uses-permission[^>]*android:name="([^"]+)"/g)].map(m => m[1]);
+console.log('patch-android: SECURITY OK — permissions:', perms.join(', ') || '(none)');
+console.log('patch-android: allowBackup=false, cleartext=false, NSC, exported sirf launcher, WebView hardened');

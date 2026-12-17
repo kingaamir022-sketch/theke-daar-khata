@@ -876,3 +876,8 @@ th{font-size:14px}
 .owner-name{font-size:20px}
 .owner-email{font-size:15px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .owner-login .grow{min-width:0;flex:1}
+
+/* Hifazat (Security) card — Settings */
+.security-card{border:1.5px solid var(--primary-soft)}
+.security-list{margin:.4rem 0 0;padding-inline-start:1.3rem;display:grid;gap:.45rem;font-size:.98rem;line-height:1.9}
+.security-list li::marker{color:var(--primary)}

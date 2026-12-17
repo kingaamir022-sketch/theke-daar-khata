@@ -2,13 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, hashPin, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
 import { APP_VERSION, checkForUpdate, currentPlatform, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, type UpdateInfo } from './lib/version';
-import { chooseInstallFlow, hasNativeInstaller, nativeCanInstall, nativeDownloadAndInstall, openNativeInstallSettings } from './lib/installer';
+import { canOpenUpdateUrl, chooseInstallFlow } from './lib/installer';
+import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedBackup, loadPinLock, mergeRestoredSecrets, pinLockRemainingMs, registerPinFailure, safeLogoSrc, sanitizeStateForExport, savePinLock, verifyPin } from './lib/security';
 import { Icon, Logo, Avatar } from './icons';
 
 type Tab = 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
@@ -21,14 +22,19 @@ function download(name: string, content: string, type = 'text/plain') {
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 function printHtml(title: string, body: string) {
-  const w = window.open('', '_blank'); if (!w) { window.print(); return; }
-  w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>${title}</title>
+  // noopener nahi: about:blank par likhna hai, body escaped hai.
+  const opened = window.open('', '_blank');
+  if (!opened) { window.print(); return; }
+  const w: Window = opened;
+  // Title escape + koi inline script nahi (CSP/XSS hifazat); print opener se.
+  w.document.write(`<!doctype html><html dir="rtl"><head><meta charset="utf-8"><title>${escHtml(title)}</title>
   <link href="https://fonts.googleapis.com/css2?family=Noto+Nastaliq+Urdu&family=Noto+Naskh+Arabic:wght@400;700&display=swap" rel="stylesheet">
   <style>body{font-family:'Noto Naskh Arabic',sans-serif;font-size:20px;padding:24px;color:#0F172A}
   h1{font-family:'Noto Nastaliq Urdu',serif;color:#0F766E}table{width:100%;border-collapse:collapse}
   td,th{border-bottom:1px solid #ccc;padding:8px;text-align:right}.big{font-size:30px;font-weight:800}</style></head>
-  <body>${body}<script>window.onload=()=>setTimeout(()=>window.print(),400)<\/script></body></html>`);
+  <body>${body}</body></html>`);
   w.document.close();
+  setTimeout(() => { try { w.focus(); w.print(); } catch { /* user khud print kar sakta hai */ } }, 500);
 }
 
 export default function App() {
@@ -134,6 +140,14 @@ export default function App() {
   const anyPin = !!(state.settings.rolePins.owner || state.settings.rolePins.munshi || state.settings.rolePins.viewer || state.settings.pinHash);
   if (anyPin && !unlocked) {
     return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash} appOwner={appOwnerOf(state)}
+      onPinUpgraded={(r, h) => setState(prev => {
+        if (!prev) return prev;
+        const next = structuredClone(prev);
+        next.settings.rolePins[r] = h;
+        if (r === 'owner') next.settings.pinHash = h;
+        saveState(next);
+        return next;
+      })}
       onUnlock={r => { setRole(r); setRoleChosen(true); setUnlocked(true); }} />;
   }
   void roleChosen;
@@ -225,53 +239,46 @@ type Ctx = {
   updateDismissed: boolean; dismissUpdate: () => void;
 };
 
-/** One-tap update button.
- *  Android app ke andar: APK app cache mein download ho kar seedha
- *  installer khulta hai (permission loop khatam). Permission na mili ho
- *  to pehle Urdu guide sheet: Settings kholo, Allow ON, Back, Install.
- *  Browser/PC par purana download link. Instant feedback, double-tap safe. */
+/** Update button (v1.5.0, Play Protect fix).
+ *  App ke paas install permission NAHI hai (usi se Play Protect
+ *  "Harmful app blocked" kehta tha). Android par pehle Urdu 3-step
+ *  guide sheet, phir official APK Chrome mein download — user Chrome
+ *  se Open karke Install karta hai. Link official na ho to khulta hi nahi. */
 function UpdateButton({ info, L, showToast }: { info: UpdateInfo; L: ReturnType<typeof t>; showToast: (m: string) => void }) {
   const [busy, setBusy] = useState(false);
   const [guide, setGuide] = useState(false);
   const isWeb = info.platform === 'web' || !info.url;
 
-  const nativeInstall = async () => {
-    setBusy(true); showToast(L.installStarting);
-    const ok = await nativeDownloadAndInstall(info.url!);
-    if (!ok) showToast(L.installFailed);
-    setTimeout(() => setBusy(false), 15000);
-  };
-  const start = async () => {
-    if (busy) return;
-    if (isWeb) { setBusy(true); location.reload(); return; }
-    const native = hasNativeInstaller();
-    const can = native ? await nativeCanInstall() : null;
-    const flow = chooseInstallFlow({ platform: info.platform, nativeInstaller: native, canInstall: can, hasUrl: !!info.url });
-    if (flow === 'native-guide') { setGuide(true); return; }
-    if (flow === 'native-install') { void nativeInstall(); return; }
+  const openDownload = () => {
+    if (!canOpenUpdateUrl(info.url, info.version, info.platform)) {
+      showToast(L.updateLinkBad); return;
+    }
     setBusy(true);
     window.open(info.url, '_blank', 'noopener');
-    showToast(L.updateDownloading);
-    setTimeout(() => setBusy(false), 12000);
+    showToast(L.installStarting);
+    setTimeout(() => setBusy(false), 8000);
+  };
+  const start = () => {
+    if (busy) return;
+    if (isWeb) { setBusy(true); location.reload(); return; }
+    const flow = chooseInstallFlow({ platform: info.platform, hasUrl: !!info.url });
+    if (flow === 'browser-guide') { setGuide(true); return; }
+    openDownload();
   };
   return (
     <>
-      <button className="btn btn-accent" disabled={busy} onClick={() => void start()}>
+      <button className="btn btn-accent" disabled={busy} onClick={start}>
         <Icon name="download" />{busy ? L.installStarting : isWeb ? L.refreshNow : `${L.updateNow} — v${info.version}`}
       </button>
       {guide && (
         <div className="sheet-overlay" role="dialog" aria-modal="true" onClick={() => setGuide(false)}>
           <div className="sheet-card" onClick={e => e.stopPropagation()}>
-            <h3><Icon name="settings" />{L.installGuideTitle}</h3>
+            <h3><Icon name="download" />{L.installGuideTitle}</h3>
             <p>{L.installGuideBody}</p>
+            <p className="small muted">{L.playProtectNote}</p>
             <div className="row wrap mt">
-              <button className="btn btn-primary" onClick={() => void openNativeInstallSettings()}>
-                <Icon name="settings" />{L.openSettings}</button>
-              <button className="btn btn-accent" disabled={busy} onClick={async () => {
-                const can = await nativeCanInstall();
-                if (can) { setGuide(false); void nativeInstall(); }
-                else showToast(L.installGuideTitle);
-              }}><Icon name="download" />{L.installNow}</button>
+              <button className="btn btn-accent" disabled={busy} onClick={() => { setGuide(false); openDownload(); }}>
+                <Icon name="download" />{L.downloadInChrome} — v{info.version}</button>
               <button className="btn" onClick={() => setGuide(false)}>{L.close}</button>
             </div>
           </div>
@@ -298,31 +305,50 @@ function UpdateBanner(c: Ctx) {
   );
 }
 
-function PinScreen({ title, appName, onPin, wrong }: { title: string; appName: string; onPin: (p: string) => Promise<boolean>; wrong: string }) {
+function PinScreen({ title, appName, onPin, wrong, L }: {
+  title: string; appName: string; onPin: (p: string) => Promise<boolean>; wrong: string;
+  L: ReturnType<typeof t>;
+}) {
   const [pin, setPin] = useState(''); const [err, setErr] = useState('');
+  const [lockMs, setLockMs] = useState(() => pinLockRemainingMs(loadPinLock()));
+  useEffect(() => {
+    if (lockMs <= 0) return;
+    const id = setInterval(() => setLockMs(pinLockRemainingMs(loadPinLock())), 500);
+    return () => clearInterval(id);
+  }, [lockMs > 0]);
+  const locked = lockMs > 0;
   const press = async (k: string) => {
+    if (locked) return;
     if (k === '⌫') { setPin(pin.slice(0, -1)); return; }
     const next = (pin + k).slice(0, 4); setPin(next);
-    if (next.length === 4) { if (!(await onPin(next))) { setErr(wrong); setPin(''); } }
+    if (next.length === 4) {
+      if (!(await onPin(next))) {
+        setErr(wrong); setPin('');
+        setLockMs(pinLockRemainingMs(loadPinLock()));
+      }
+    }
   };
   return (
     <div className="card pin-wrap">
       <Logo size={76} /><h1 style={{ color: 'var(--primary)' }}>{appName}</h1>
       <p>{title}</p><div className="pin-dots">{'●'.repeat(pin.length)}{'○'.repeat(4 - pin.length)}</div>
-      {err && <p className="neg" style={{ fontWeight: 700 }}>{err}</p>}
+      {err && !locked && <p className="neg" style={{ fontWeight: 700 }}>{err}</p>}
+      {locked && <p className="neg" role="status" style={{ fontWeight: 700 }}>
+        {L.pinLocked} — <span className="num">{Math.ceil(lockMs / 1000)}</span> {L.pinWaitSec}</p>}
       <div className="keypad">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '⌫'].map((k, i) => (
-          <button key={i} disabled={!k} onClick={() => press(k)}>{k}</button>
+          <button key={i} disabled={!k || locked} onClick={() => press(k)}>{k}</button>
         ))}
       </div>
     </div>
   );
 }
 
-function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock }: {
+function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinUpgraded }: {
   L: ReturnType<typeof t>; appName: string; pins: Record<Role, string>; legacyPin: string;
   appOwner: { name: string; email: string };
   onUnlock: (r: Role) => void;
+  onPinUpgraded: (r: Role, newHash: string) => void;
 }) {
   const [role, setRoleLocal] = useState<Role>('owner');
   const labels: Record<Role, string> = { owner: L.ownerRole, munshi: L.munshi, viewer: L.viewer };
@@ -342,8 +368,16 @@ function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock }: {
         ))}
       </div>
       {pinFor(role)
-        ? <PinScreen key={role} title={labels[role] + ' — ' + L.pinEnter} appName={appName} wrong={L.wrongPin}
-            onPin={async pin => { if (await hashPin(pin) === pinFor(role)) { onUnlock(role); return true; } return false; }} />
+        ? <PinScreen key={role} title={labels[role] + ' — ' + L.pinEnter} appName={appName} wrong={L.wrongPin} L={L}
+            onPin={async pin => {
+              if (pinLockRemainingMs(loadPinLock()) > 0) return false;
+              const v = await verifyPin(pin, pinFor(role));
+              if (!v.ok) { savePinLock(registerPinFailure(loadPinLock())); return false; }
+              clearPinLock();
+              // Purana hash tha to mazboot PBKDF2 hash se badal do (migration).
+              if (v.needsUpgrade) onPinUpgraded(role, await hashPinSecure(pin));
+              onUnlock(role); return true;
+            }} />
         : <div className="card pin-wrap">
             <Logo size={76} /><h1 style={{ color: 'var(--primary)' }}>{appName}</h1>
             <p>{labels[role]}</p>
@@ -1395,7 +1429,7 @@ function QuotationView(c: Ctx) {
   const printQuote = (q: { clientName: string; clientPhone: string; siteName: string; items: QuotationItem[]; discount: number; notes: string; date: string }) => {
     const t2 = quotationTotals(q.items, q.discount);
     printHtml(L.quotation, `
-      ${state.profile.logo ? `<img src="${state.profile.logo}" style="height:72px" />` : ''}
+      ${safeLogoSrc(state.profile.logo) ? `<img src="${safeLogoSrc(state.profile.logo)}" style="height:72px" />` : ''}
       <h1>${escHtml(signatureName(state))}</h1>
       <p>${escHtml(state.profile.phone)} · ${escHtml(state.profile.address)}</p><p>${escHtml(ownerSignatureLine(state))}</p>
       <h2>${L.quotation}</h2>
@@ -2220,7 +2254,7 @@ function Report(c: Ctx) {
         </tbody></table></div>
         <div className="row wrap mt">
           <button className="btn btn-primary" onClick={exportCsv}><Icon name="download" />{L.exportCsv}</button>
-          <button className="btn" onClick={() => download('theke-daar-khata-backup.json', JSON.stringify(state, null, 2), 'application/json')}><Icon name="download" />JSON {L.backup}</button>
+          <button className="btn" onClick={() => { if (confirm(L.backupWarning)) download('theke-daar-khata-backup.json', JSON.stringify(sanitizeStateForExport(state), null, 2), 'application/json'); }}><Icon name="download" />JSON {L.backup}</button>
           <button className="btn" onClick={() => printHtml(L.report, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${L.report} — ${month}</h2>
             <table><tr><td>${L.cashIn}</td><td>${fmtRs(monthIn)}</td></tr><tr><td>${L.cashOut}</td><td>${fmtRs(monthOut)}</td></tr>
             <tr><td>${L.labor}</td><td>${fmtRs(monthLabor)}</td></tr><tr><td>${L.material}</td><td>${fmtRs(mr.material)}</td></tr>
@@ -2280,7 +2314,7 @@ function OwnerCard(c: Ctx) {
             <input className="input num" style={{ maxWidth: 180 }} inputMode="numeric" maxLength={4} value={newPin}
               onChange={e => setNewPin(e.target.value.replace(/\D/g, ''))} placeholder="1234" aria-label={L.setOwnerPin} />
             <button className="btn btn-primary" disabled={newPin.length !== 4} onClick={async () => {
-              const h = await hashPin(newPin);
+              const h = await hashPinSecure(newPin);
               update(s => { s.settings.rolePins.owner = h; s.settings.pinHash = h; }, 'role-pin', 'owner PIN set (Owner card)');
               c.setUnlocked(true); // pehla PIN lagte hi app lock na ho jaye
               setNewPin(''); c.showToast('✓ PIN');
@@ -2301,7 +2335,10 @@ function OwnerCard(c: Ctx) {
           <div className="row wrap mt">
             <button className="btn btn-accent" disabled={pinConfirm.length !== 4 || !name.trim()} onClick={async () => {
               if (!isValidEmail(email)) { c.showToast(L.ownerEmailBad); return; }
-              const pinOk = await hashPin(pinConfirm) === ownerPinHash;
+              if (pinLockRemainingMs(loadPinLock()) > 0) { c.showToast(L.pinLocked); return; }
+              const v = await verifyPin(pinConfirm, ownerPinHash);
+              if (!v.ok) savePinLock(registerPinFailure(loadPinLock())); else clearPinLock();
+              const pinOk = v.ok;
               if (!canChangeAppOwner(c.role, pinOk)) { c.showToast(L.wrongPin); return; }
               const oldLabel = `${owner.name} <${owner.email}>`;
               update(s => { applyAppOwnerChange(s, c.role, pinOk, name, email); },
@@ -2324,6 +2361,7 @@ function Settings(c: Ctx) {
   const [backups, setBackups] = useState<{ key: string; at: string }[]>([]);
   const [syncBusy, setSyncBusy] = useState(false);
   const [updateChecking, setUpdateChecking] = useState(false);
+  const [backupPw, setBackupPw] = useState('');
   const [updateMsg, setUpdateMsg] = useState('');
   useEffect(() => { listAutoBackups().then(setBackups); }, []);
   const platform = currentPlatform();
@@ -2357,6 +2395,17 @@ function Settings(c: Ctx) {
               }}><Icon name="download" />{updateChecking ? L.checkingUpdate : L.updateCheck}</button>}
         </div>
         <p className="small muted">{L.updateDataSafe}</p>
+        <p className="small muted">{L.playProtectNote}</p>
+      </div>
+      <div className="card mb security-card"><h3><Icon name="lock" />{L.security}</h3>
+        <ul className="security-list">
+          <li>{L.securityDataLocal}</li>
+          <li>{L.securityPermissions}</li>
+          <li>{L.securityPin}</li>
+          <li>{L.securityBackup}</li>
+          <li>{L.securityUpdate}</li>
+          <li>{L.securityBackupOff}</li>
+        </ul>
       </div>
       <div className="card mb"><h3>{L.profile}</h3>
         <label className="f">{L.businessName}</label>
@@ -2422,7 +2471,7 @@ function Settings(c: Ctx) {
         <p className="small muted">{state.settings.pinHash ? 'PIN ✓ (hashed)' : L.pinSet}</p>
         <div className="row wrap">
           <input className="input num" style={{ maxWidth: 180 }} inputMode="numeric" maxLength={4} value={pin} onChange={e => setPin(e.target.value.replace(/\D/g, ''))} placeholder="1234" />
-          <button className="btn btn-primary" disabled={pin.length !== 4} onClick={async () => { const h = await hashPin(pin); update(s => { s.settings.pinHash = h; }, 'pin-set', 'PIN set/changed'); c.setUnlocked(true); setPin(''); c.showToast('✓ PIN'); }}>{L.save}</button>
+          <button className="btn btn-primary" disabled={pin.length !== 4} onClick={async () => { const h = await hashPinSecure(pin); update(s => { s.settings.pinHash = h; s.settings.rolePins.owner = h; }, 'pin-set', 'PIN set/changed'); c.setUnlocked(true); setPin(''); c.showToast('✓ PIN'); }}>{L.save}</button>
           {state.settings.pinHash && <button className="btn" onClick={() => c.setUnlocked(false)}>{L.lock}</button>}
           {state.settings.pinHash && <button className="btn" onClick={() => update(s => { s.settings.pinHash = ''; }, 'pin-remove', 'PIN removed')}>{L.cancel} PIN</button>}
         </div>
@@ -2434,8 +2483,12 @@ function Settings(c: Ctx) {
             <button key={r} className={'btn btn-sm' + (c.role === r ? ' btn-primary' : '')} onClick={async () => {
               const pinHash = state.settings.rolePins[r] || (r === 'owner' ? state.settings.pinHash : '');
               if (pinHash && r !== c.role) {
+                if (pinLockRemainingMs(loadPinLock()) > 0) { c.showToast(L.pinLocked); return; }
                 const entered = prompt((r === 'owner' ? L.ownerRole : r === 'munshi' ? L.munshi : L.viewer) + ' — ' + L.pinEnter) ?? '';
-                if (await hashPin(entered) !== pinHash) { c.showToast(L.wrongPin); return; }
+                const v = await verifyPin(entered, pinHash);
+                if (!v.ok) { savePinLock(registerPinFailure(loadPinLock())); c.showToast(L.wrongPin); return; }
+                clearPinLock();
+                if (v.needsUpgrade) { const h = await hashPinSecure(entered); update(s2 => { s2.settings.rolePins[r] = h; if (r === 'owner') s2.settings.pinHash = h; }, 'role-pin', r + ' PIN upgraded (PBKDF2)'); }
               }
               update(() => {}, 'role-switch', `${c.role} → ${r}`);
               c.setRole(r); c.showToast(r === 'owner' ? L.ownerRole : r === 'munshi' ? L.munshi : L.viewer);
@@ -2451,7 +2504,7 @@ function Settings(c: Ctx) {
             if (pinRole !== 'owner' && !state.settings.rolePins.owner && !state.settings.pinHash) {
               c.showToast( L.ownerRole + ' PIN pehle lagayein / Set the owner PIN first'); return;
             }
-            const h = await hashPin(rolePin);
+            const h = await hashPinSecure(rolePin);
             update(s => { s.settings.rolePins[pinRole] = h; if (pinRole === 'owner') s.settings.pinHash = h; }, 'role-pin', pinRole);
             setRolePin(''); c.showToast('✓ PIN ' + pinRole);
           }}>{L.save} PIN</button>
@@ -2471,13 +2524,32 @@ function Settings(c: Ctx) {
         <p className="small muted num">{'{name} {amount} {date} {contract_total} {received} {remaining} {full_days} {half_days} {earned} {paid} {balance} {rate} {advance} {bought} {contractor_name} {owner_name} {owner_email}'}</p>
       </div>
       <div className="card mb"><h3>{L.backup} / {L.restore}</h3>
+        <p className="small muted">{L.securityBackup}</p>
         <div className="row wrap">
-          <button className="btn btn-primary" onClick={() => download('theke-daar-khata-backup.json', JSON.stringify(state, null, 2), 'application/json')}><Icon name="download" />JSON {L.backup}</button>
+          <button className="btn btn-primary" onClick={() => { if (confirm(L.backupWarning)) download('theke-daar-khata-backup.json', JSON.stringify(sanitizeStateForExport(state), null, 2), 'application/json'); }}><Icon name="download" />JSON {L.backup}</button>
+          <input className="input" style={{ maxWidth: 260 }} type="password" value={backupPw}
+            onChange={e => setBackupPw(e.target.value)} placeholder={L.backupPassword} aria-label={L.backupPassword} />
+          <button className="btn btn-accent" onClick={async () => {
+            if (backupPw.length < 6) { c.showToast(L.backupPasswordShort); return; }
+            const env = await encryptBackup(state, backupPw);
+            download('theke-daar-khata-backup-locked.json', JSON.stringify(env, null, 2), 'application/json');
+            setBackupPw(''); c.success('✓ ' + L.backupEncrypted);
+          }}><Icon name="lock" />{L.backupEncrypted}</button>
           <label className="btn" style={{ display: 'inline-flex', alignItems: 'center' }}><Icon name="upload" />{L.restore}
             <input type="file" accept="application/json" style={{ display: 'none' }} onChange={e => {
               const f = e.target.files?.[0]; if (!f) return;
-              f.text().then(txt => { try { const parsed = JSON.parse(txt) as AppState; if (!parsed.workers || !parsed.projects) throw new Error('bad');
-                update(s => Object.assign(s, normalizeState(parsed)), 'restore', 'JSON backup restored'); c.showToast('✓ ' + L.restore); }
+              f.text().then(async txt => { try {
+                let parsed = JSON.parse(txt) as AppState;
+                if (isEncryptedBackup(parsed)) {
+                  const pw = prompt(L.backupPasswordAsk) ?? '';
+                  const opened = await decryptBackup(parsed, pw);
+                  if (!opened) { c.showToast(L.backupPasswordWrong); return; }
+                  parsed = opened;
+                }
+                if (!parsed.workers || !parsed.projects) throw new Error('bad');
+                // Backup mein secrets nahi hote — is device ke PIN/token mehfooz rakho.
+                const merged = mergeRestoredSecrets(state, normalizeState(parsed));
+                update(s => Object.assign(s, merged), 'restore', 'JSON backup restored'); c.showToast('✓ ' + L.restore); }
                 catch { c.showToast('✗ JSON'); } });
             }} /></label>
           <button className="btn" onClick={() => { if (confirm('Demo?')) { const d = demoState(); d.settings = state.settings; d.appOwner = state.appOwner; update(s => Object.assign(s, d), 'demo-seed', 'Demo data reloaded'); } }}>Demo data</button>
@@ -2489,7 +2561,7 @@ function Settings(c: Ctx) {
             <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={async () => {
               const restored = await loadAutoBackup(b.key);
               if (restored && confirm(L.restore + ' ' + b.key + '?')) {
-                update(s => Object.assign(s, normalizeState(restored)), 'auto-backup-restore', b.key);
+                update(s => Object.assign(s, mergeRestoredSecrets(state, normalizeState(restored))), 'auto-backup-restore', b.key);
                 c.success('✓ ' + L.restore);
               }
             }}>{L.restore}</button></div>
@@ -2507,7 +2579,7 @@ function Settings(c: Ctx) {
             const res = await supabaseSync(state);
             setSyncBusy(false);
             if (res.ok && res.direction === 'pull' && res.state) {
-              const pulled = normalizeState(res.state);
+              const pulled = mergeRestoredSecrets(state, normalizeState(res.state));
               update(s => { Object.assign(s, pulled); s.pendingChanges = 0; s.lastSyncAt = new Date().toISOString(); }, 'sync', 'Supabase pull');
             } else if (res.ok) {
               update(s => { s.pendingChanges = 0; s.lastSyncAt = new Date().toISOString(); }, 'sync', 'Supabase ' + (res.direction ?? ''));

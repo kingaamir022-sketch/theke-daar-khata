@@ -682,6 +682,8 @@ export const DEFAULT_TEMPLATES: AppState['settings']['templates'] = {
   },
 };
 
+/** @deprecated Purana unsalted hash — naya PIN security.ts hashPinSecure (PBKDF2) se banta hai.
+ *  Yeh sirf purane PIN ki pehchan/migration ke liye rakha hai. */
 export async function hashPin(pin: string): Promise<string> {
   const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('tdk:' + pin));
   return [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, '0')).join('');
@@ -718,7 +720,14 @@ export const escHtml = (s: string) => String(s ?? '').replace(/[&<>"']/g, ch =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch] as string));
 
 export function toCsv(rows: (string | number)[][]): string {
-  return rows.map(r => r.map(c => `"${String(c).replace(/"/g, '""')}"`).join(',')).join('\n');
+  // CSV injection rok: naam/note "=" ya "+" se shuru ho to Excel usay
+  // formula samajh kar chala sakta hai — aage apostrophe laga do.
+  const cell = (c: string | number) => {
+    const v = String(c);
+    const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
+    return `"${safe.replace(/"/g, '""')}"`;
+  };
+  return rows.map(r => r.map(cell).join(',')).join('\n');
 }
 
 /* ================= World-best formulas (Top 10) ================= */

@@ -7,6 +7,11 @@ const config: CapacitorConfig = {
   android: {
     allowMixedContent: false,
   },
+  server: {
+    androidScheme: 'https',
+    cleartext: false,
+  },
+  loggingBehavior: 'none',
 };
 
 export default config;
