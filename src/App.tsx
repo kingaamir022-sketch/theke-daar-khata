@@ -3,7 +3,8 @@ import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, Tem
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
 import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
-import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, normalizeState, saveState } from './lib/store';
+import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
+import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
@@ -61,6 +62,18 @@ export default function App() {
   });
   const [updateDismissed, setUpdateDismissed] = useState(false);
   const saveTimer = useRef<number>(0);
+  // Gmail login + per-Gmail cloud sync (v1.6.0). Login forced nahi.
+  const [gmailUser, setGmailUser] = useState<GmailUser | null>(null);
+  const [syncPhase, setSyncPhase] = useState<SyncPhase>('no-login');
+  const [gmailLastSync, setGmailLastSync] = useState('');
+  const [gmailConflict, setGmailConflict] = useState<CloudDoc | null>(null);
+  const [gmailBusy, setGmailBusy] = useState(false);
+  const stateRef = useRef<AppState | null>(null);
+  const gmailRef = useRef<GmailUser | null>(null);
+  const syncingRef = useRef(false);
+  const conflictRef = useRef(false);
+  const pushTimer = useRef<number>(0);
+  useEffect(() => { stateRef.current = state; }, [state]);
 
   // Silent update check on launch (throttled to once per 6 hours; offline
   // or rate-limited simply stays quiet). Cached result shows the banner
@@ -94,6 +107,117 @@ export default function App() {
     setUpdateDismissed(true);
     try { if (updateInfo?.version) localStorage.setItem('tdk-update-dismissed', updateInfo.version); } catch { /* optional */ }
   };
+
+  const markSynced = (uid: string, cloudUpdatedAt: string) => {
+    const now = new Date().toISOString();
+    saveSyncMeta(uid, { lastSyncedAt: cloudUpdatedAt, lastSyncAt: now });
+    setGmailLastSync(now); setSyncPhase('synced');
+  };
+  const applyCloud = async (user: GmailUser, cloud: CloudDoc) => {
+    const cloudState = parseCloudDoc(cloud);
+    const cur = stateRef.current;
+    if (!cloudState || !cur) { setSyncPhase('error'); return; }
+    // Overwrite se pehle is device ka hisaab is Gmail ke naam mehfooz.
+    if (hasRealData(cur)) await saveUidBackup(user.uid, cur);
+    const merged = mergeRestoredSecrets(cur, cloudState);
+    merged.pendingChanges = 0; merged.lastSyncAt = new Date().toISOString();
+    setState(merged); saveState(merged);
+    setSiteId(merged.projects[0]?.id ?? '');
+    markSynced(user.uid, cloud.updatedAt);
+  };
+  const doPush = async (user: GmailUser, st: AppState): Promise<boolean> => {
+    const built = buildCloudDoc(st, deviceLabel(), APP_VERSION);
+    if ('error' in built) { setSyncPhase('error'); showToast(built.error); return false; }
+    await pushCloudDoc(user.uid, built.doc);
+    markSynced(user.uid, built.doc.updatedAt);
+    setState(prev => {
+      if (!prev || prev.updatedAt !== st.updatedAt) return prev;
+      const next = structuredClone(prev); next.pendingChanges = 0;
+      next.lastSyncAt = new Date().toISOString(); saveState(next); return next;
+    });
+    return true;
+  };
+  const runGmailSync = async (user: GmailUser) => {
+    const cur = stateRef.current;
+    if (!cur || syncingRef.current) return;
+    if (!navigator.onLine) { setSyncPhase('waiting-net'); return; }
+    syncingRef.current = true; setSyncPhase('syncing');
+    try {
+      const cloud = await fetchCloudDoc(user.uid);
+      const meta = loadSyncMeta(user.uid);
+      const decision = decideSync({ local: cur, cloud, lastSyncedAt: meta?.lastSyncedAt ?? null });
+      if (decision === 'pull' && cloud) await applyCloud(user, cloud);
+      else if (decision === 'push') await doPush(user, cur);
+      else if (decision === 'conflict' && cloud) {
+        conflictRef.current = true; setGmailConflict(cloud); setSyncPhase('conflict');
+      } else {
+        if (cloud) markSynced(user.uid, cloud.updatedAt);
+        else { setGmailLastSync(meta?.lastSyncAt ?? ''); setSyncPhase('synced'); }
+      }
+    } catch {
+      setSyncPhase(navigator.onLine ? 'error' : 'waiting-net');
+    } finally { syncingRef.current = false; }
+  };
+  const resolveConflict = async (useCloud: boolean) => {
+    const user = gmailRef.current; const cloud = gmailConflict; const cur = stateRef.current;
+    if (!user || !cloud || !cur) return;
+    setGmailBusy(true);
+    try {
+      if (useCloud) await applyCloud(user, cloud);
+      else {
+        const cloudState = parseCloudDoc(cloud);
+        if (cloudState) await saveUidBackup(user.uid + '-cloud', cloudState);
+        await doPush(user, cur);
+      }
+      conflictRef.current = false; setGmailConflict(null);
+      showToast('✓ ' + t(cur.settings.lang).gmailSynced);
+    } catch { setSyncPhase('error'); }
+    setGmailBusy(false);
+  };
+  const gmailLogin = async () => {
+    if (gmailBusy) return;
+    setGmailBusy(true);
+    try { await signInWithGmail(); }
+    catch (e) { showToast(e instanceof Error ? e.message : 'Gmail login nahi hua'); }
+    setGmailBusy(false);
+  };
+  const gmailLogout = async () => {
+    try { await signOutGmail(); } catch { /* local hisaab mehfooz rehta hai */ }
+  };
+  // Auth state: login par sync, doosri Gmail par pehle wala hisaab backup.
+  useEffect(() => {
+    let unsub: (() => void) | undefined;
+    watchGmailUser(u => {
+      const prev = gmailRef.current;
+      gmailRef.current = u; setGmailUser(u);
+      if (!u) { setSyncPhase('no-login'); setGmailConflict(null); conflictRef.current = false; return; }
+      const cur = stateRef.current;
+      const begin = () => { void runGmailSync(u); };
+      if (cur && hasRealData(cur) && prev?.uid !== u.uid) {
+        // Pehle wale (ya baghair-login wale) hisaab ka snapshot mehfooz.
+        void saveUidBackup(prev?.uid ?? 'pre-login', cur).then(begin);
+      } else begin();
+    }).then(fn => { unsub = fn; }).catch(() => { /* Firebase na khule to app local chalti hai */ });
+    return () => unsub?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Har change par debounced push; offline ho to intezar, online aate hi sync.
+  useEffect(() => {
+    if (!state || !gmailUser || conflictRef.current) return;
+    const meta = loadSyncMeta(gmailUser.uid);
+    if (!hasRealData(state)) return;
+    if (meta && (state.updatedAt ?? '') <= meta.lastSyncedAt) return;
+    if (!navigator.onLine) { setSyncPhase('waiting-net'); return; }
+    window.clearTimeout(pushTimer.current);
+    pushTimer.current = window.setTimeout(() => { void runGmailSync(gmailUser); }, 2500);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state?.updatedAt, gmailUser?.uid]);
+  useEffect(() => {
+    const on = () => { const u = gmailRef.current; if (u) void runGmailSync(u); };
+    window.addEventListener('online', on);
+    return () => window.removeEventListener('online', on);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => { loadState().then(s => { const st = s ?? demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); if (!s) saveState(st); }).catch(() => { const st = demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); }); }, []);
   useEffect(() => {
@@ -139,7 +263,7 @@ export default function App() {
 
   const anyPin = !!(state.settings.rolePins.owner || state.settings.rolePins.munshi || state.settings.rolePins.viewer || state.settings.pinHash);
   if (anyPin && !unlocked) {
-    return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash} appOwner={appOwnerOf(state)}
+    return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash} appOwner={appOwnerOf(state)} gmailUser={gmailUser} gmailBusy={gmailBusy} onGmailLogin={() => void gmailLogin()} syncPhase={syncPhase}
       onPinUpgraded={(r, h) => setState(prev => {
         if (!prev) return prev;
         const next = structuredClone(prev);
@@ -158,7 +282,7 @@ export default function App() {
     { id: 'report', label: L.report, ico: 'chart' },
   ];
   const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
-  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, updateDismissed, dismissUpdate };
+  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
 
   return (
     <div className="layout">
@@ -223,6 +347,20 @@ export default function App() {
           </button>
         ))}
       </nav>
+      {gmailConflict && (
+        <div className="sheet-overlay" role="dialog" aria-modal="true" aria-label={L.gmailConflictTitle}>
+          <div className="sheet-card">
+            <h3><Icon name="cloud" size={26} />{L.gmailConflictTitle}</h3>
+            <p className="small">{L.gmailConflictHint}</p>
+            <p className="small num">{L.gmailCloudAt}: {pkStamp(gmailConflict.updatedAt)} · {gmailConflict.device}<br />
+              {L.gmailDeviceAt}: {state.updatedAt ? pkStamp(state.updatedAt) : '—'} · {deviceLabel()}</p>
+            <div className="row wrap mt">
+              <button className="btn btn-primary" disabled={gmailBusy} onClick={() => void resolveConflict(true)}>{L.gmailUseCloud}</button>
+              <button className="btn btn-accent" disabled={gmailBusy} onClick={() => void resolveConflict(false)}>{L.gmailUseDevice}</button>
+            </div>
+          </div>
+        </div>
+      )}
       {tick && <div className="success-tick"><div><svg width="58" height="58" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round"><path d="m4.5 12.5 5 5 10-11" /></svg></div></div>}
       {toast && <div className="toast">{toast}{undoFn && <button className="undo-btn" onClick={() => { undoFn(); setToast(''); setUndoFn(null); }}>{L.undo}</button>}</div>}
     </div>
@@ -237,6 +375,8 @@ type Ctx = {
   success: (m?: string) => void; role: Role; setRole: (r: Role) => void;
   updateInfo: UpdateInfo | null; setUpdateInfo: (i: UpdateInfo | null) => void;
   updateDismissed: boolean; dismissUpdate: () => void;
+  gmailUser: GmailUser | null; syncPhase: SyncPhase; gmailLastSync: string; gmailBusy: boolean;
+  gmailLogin: () => void; gmailLogout: () => void; gmailSyncNow: () => void;
 };
 
 /** Update button (v1.5.0, Play Protect fix).
@@ -344,9 +484,10 @@ function PinScreen({ title, appName, onPin, wrong, L }: {
   );
 }
 
-function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinUpgraded }: {
+function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinUpgraded, gmailUser, gmailBusy, onGmailLogin, syncPhase }: {
   L: ReturnType<typeof t>; appName: string; pins: Record<Role, string>; legacyPin: string;
   appOwner: { name: string; email: string };
+  gmailUser?: GmailUser | null; gmailBusy?: boolean; onGmailLogin?: () => void; syncPhase?: SyncPhase;
   onUnlock: (r: Role) => void;
   onPinUpgraded: (r: Role, newHash: string) => void;
 }) {
@@ -361,6 +502,11 @@ function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinU
           <div className="owner-login-name">{appOwner.name} <span className="chip chip-amber">{L.ownerBadge}</span></div>
           <div className="small muted num" dir="ltr">{appOwner.email}</div>
         </div>
+      </div>
+      <div className="row wrap" style={{ justifyContent: 'center', marginTop: 14 }}>
+        {gmailUser
+          ? <span className="chip chip-green"><GoogleG /> {gmailUser.email} · {syncPhase === 'synced' ? L.gmailSynced : L.gmailSyncing}</span>
+          : <button className="btn gmail-btn" disabled={gmailBusy} onClick={onGmailLogin}><GoogleG />{L.gmailLoginBtn}</button>}
       </div>
       <div className="row wrap" style={{ justifyContent: 'center', marginTop: 24 }}>
         {(['owner', 'munshi', 'viewer'] as Role[]).map(r => (
@@ -471,7 +617,10 @@ function Home(c: Ctx) {
       <div className="greeting-block">
         <h2 className="greeting">{L.greeting}</h2>
         <div className="greeting-name">{state.profile.businessName || appOwnerOf(state).name}
-          {' '}<span className="chip chip-amber owner-badge"><Icon name="crown" size={15} />{appOwnerOf(state).name} · {L.ownerBadge}</span></div>
+          {' '}<span className="chip chip-amber owner-badge"><Icon name="crown" size={15} />{appOwnerOf(state).name} · {L.ownerBadge}</span>
+          {' '}<button className="chip gmail-chip" onClick={() => c.setTab('settings')}><GoogleG />{c.gmailUser
+            ? `${c.gmailUser.email} · ${c.syncPhase === 'synced' ? L.gmailSynced : c.syncPhase === 'waiting-net' ? L.gmailWaitingNet : c.syncPhase === 'conflict' ? L.gmailConflictTitle : L.gmailSyncing}`
+            : L.gmailLoginBtn}</button></div>
       </div>
       <div className="today-head">
         <div className="today-day">{weekdayName(td, state.settings.lang)}</div>
@@ -2352,6 +2501,84 @@ function OwnerCard(c: Ctx) {
   );
 }
 
+/** Google "G" nishan (asal rang) — Gmail login button ke liye. */
+function GoogleG({ size = 20 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 48 48" aria-hidden="true" style={{ flex: 'none' }}>
+      <path fill="#FFC107" d="M43.6 20.1H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 13 4 4 13 4 24s9 20 20 20 20-9 20-20c0-1.3-.1-2.6-.4-3.9z"/>
+      <path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15 19 12 24 12c3.1 0 5.8 1.2 8 3l5.7-5.7C34.3 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/>
+      <path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/>
+      <path fill="#1976D2" d="M43.6 20.1H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C36.9 39.2 44 34 44 24c0-1.3-.1-2.6-.4-3.9z"/>
+    </svg>
+  );
+}
+
+/** Gmail Login card (Settings) — login, sync status, logout, backup restore. */
+function GmailCard(c: Ctx) {
+  const { state, L } = c;
+  const user = c.gmailUser;
+  const [backupAt, setBackupAt] = useState('');
+  useEffect(() => {
+    if (!user) { setBackupAt(''); return; }
+    loadUidBackup(user.uid).then(b => setBackupAt(b?.at ?? '')).catch(() => setBackupAt(''));
+  }, [user?.uid, c.syncPhase]);
+  const phaseText = c.syncPhase === 'synced' ? L.gmailSynced
+    : c.syncPhase === 'syncing' ? L.gmailSyncing
+    : c.syncPhase === 'waiting-net' ? L.gmailWaitingNet
+    : c.syncPhase === 'conflict' ? L.gmailConflictTitle
+    : c.syncPhase === 'error' ? L.gmailError : L.gmailNoLogin;
+  const phaseChip = c.syncPhase === 'synced' ? 'chip chip-green'
+    : c.syncPhase === 'error' || c.syncPhase === 'conflict' ? 'chip chip-red' : 'chip chip-amber';
+  return (
+    <div className="card mb gmail-card">
+      <h3><GoogleG size={24} />{L.gmailLogin}</h3>
+      <p className="small muted">{L.gmailHint}</p>
+      {user ? (
+        <div>
+          <div className="row wrap" style={{ alignItems: 'center', gap: 12 }}>
+            {user.photo
+              ? <img className="gmail-photo" src={user.photo} alt="" referrerPolicy="no-referrer" />
+              : <span className="owner-crown"><Icon name="user" size={24} /></span>}
+            <div className="grow" style={{ minWidth: 0 }}>
+              <div className="owner-name">{user.name || user.email}</div>
+              <div className="small muted num owner-email" dir="ltr">{user.email}</div>
+              {user.email.toLowerCase() === appOwnerOf(state).email.toLowerCase()
+                && <span className="chip chip-amber">{L.gmailOwnerMatch}</span>}
+            </div>
+          </div>
+          <p className="small mt"><span className={phaseChip}>{phaseText}</span>
+            {c.gmailLastSync && <> · {L.gmailLastSync}: <b className="num">{pkStamp(c.gmailLastSync)}</b></>}</p>
+          <div className="row wrap mt">
+            <button className="btn btn-primary" disabled={c.gmailBusy || c.syncPhase === 'syncing'} onClick={c.gmailSyncNow}>
+              <Icon name="cloud" />{c.syncPhase === 'syncing' ? L.gmailSyncing : L.gmailSyncNow}</button>
+            <button className="btn" disabled={c.gmailBusy} onClick={c.gmailLogout}>{L.gmailLogout}</button>
+          </div>
+          {backupAt && (
+            <div className="row wrap mt">
+              <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={async () => {
+                const b = await loadUidBackup(user.uid);
+                if (b && confirm(L.gmailBackupRestore + ' (' + pkStamp(b.at) + ')?')) {
+                  await saveUidBackup(user.uid + '-before-restore', state);
+                  const merged = mergeRestoredSecrets(state, normalizeState(b.state));
+                  merged.updatedAt = new Date().toISOString();
+                  c.update(s => Object.assign(s, merged), 'gmail-backup-restore', user.email);
+                  c.success('✓ ' + L.restore);
+                }
+              }}><Icon name="database" />{L.gmailBackupRestore} · <span className="num">{pkStamp(backupAt)}</span></button>
+            </div>
+          )}
+        </div>
+      ) : (
+        <div>
+          <p className="small"><span className="chip chip-amber">{L.gmailNoLogin}</span></p>
+          <button className="btn gmail-btn gmail-btn-big" disabled={c.gmailBusy} onClick={c.gmailLogin}>
+            <GoogleG size={24} />{c.gmailBusy ? L.gmailSyncing : L.gmailLoginBtn}</button>
+        </div>
+      )}
+    </div>
+  );
+}
+
 function Settings(c: Ctx) {
   const { state, L, update } = c;
   const [pin, setPin] = useState(''); const [tplKey, setTplKey] = useState<TemplateKey>('owner');
@@ -2369,6 +2596,7 @@ function Settings(c: Ctx) {
     <div>
       <h2 className="section-title"><Icon name="settings" size={26} />{L.settings}</h2>
       <OwnerCard {...c} />
+      <GmailCard {...c} />
       <div className="card mb"><h3><Icon name="download" />{L.appUpdate}</h3>
         <p className="small">{L.appVersion}: <b className="num">v{APP_VERSION}</b>
           {c.updateInfo?.version && c.updateInfo.status === 'latest' && <> · <span className="chip chip-green">{L.upToDate}</span></>}

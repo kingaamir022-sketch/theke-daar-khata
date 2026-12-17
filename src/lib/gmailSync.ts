@@ -1,0 +1,199 @@
+import { initializeApp, type FirebaseApp } from 'firebase/app';
+import {
+  getAuth, browserLocalPersistence, setPersistence, onAuthStateChanged,
+  getRedirectResult, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
+  signOut, type Auth, type User,
+} from 'firebase/auth';
+import { getFirestore, doc, getDoc, setDoc, type Firestore } from 'firebase/firestore';
+import type { AppState } from './types';
+import { sanitizeStateForExport } from './security';
+import { normalizeState } from './store';
+
+/**
+ * Gmail login + per-Gmail cloud data (v1.6.0, user order 2026-12-16):
+ * jis Gmail se login karke data dala, kisi bhi device par usi Gmail
+ * login se wahi saara data; doosri Gmail ka data alag/private.
+ *
+ * Backend: Firebase (Spark free, asia-south1) — Google Auth + Firestore.
+ * Data doc: users/{uid}/state/main, rules sirf apna uid.
+ * Secrets (PIN hash, WhatsApp token, Supabase key) cloud par KABHI nahi
+ * jate (v1.5 rule) — sanitizeStateForExport har push par lagta hai.
+ * Login forced nahi: baghair login app local chalti rehti hai.
+ */
+
+/** Public client config (secret nahi — Firebase web config app mein embed hota hai). */
+export const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyCH4ikw6-AhFyfzp8hdpUbAfbWjDhHVMi4',
+  authDomain: 'theke-daar-khata.firebaseapp.com',
+  projectId: 'theke-daar-khata',
+  storageBucket: 'theke-daar-khata.firebasestorage.app',
+  messagingSenderId: '716015791357',
+  appId: '1:716015791357:web:ea7319199ddada4f106294',
+};
+
+/** Firestore doc ki hadd 1 MiB hai — is se bara snapshot push nahi hoga. */
+export const MAX_CLOUD_BYTES = 950_000;
+
+export interface GmailUser { uid: string; email: string; name: string; photo: string }
+export type SyncPhase = 'no-login' | 'syncing' | 'synced' | 'waiting-net' | 'conflict' | 'error';
+export interface CloudDoc { stateJson: string; updatedAt: string; device: string; appVersion: string }
+
+/** Asal hisaab hai? Demo/khali state cloud par nahi chadhta, cloud se bharta hai. */
+export function hasRealData(s: AppState): boolean {
+  if (s.demo) return false;
+  return s.workers.length + s.projects.length + s.owners.length
+    + s.attendance.length + s.workerPayments.length + s.ownerPayments.length
+    + s.expenses.length > 0;
+}
+
+export type SyncDecision = 'push' | 'pull' | 'conflict' | 'none';
+
+/**
+ * Sync faisla — khamoshi se overwrite kabhi nahi.
+ * lastSyncedAt = is device par is Gmail ke saath aakhri kamyab sync ka
+ * cloud updatedAt. Dono taraf us ke baad change ho to conflict (user
+ * khud chune ga: Cloud wala / Is device wala).
+ */
+export function decideSync(args: {
+  local: AppState;
+  cloud: CloudDoc | null;
+  lastSyncedAt: string | null;
+}): SyncDecision {
+  const { local, cloud, lastSyncedAt } = args;
+  const localReal = hasRealData(local);
+  if (!cloud) return localReal ? 'push' : 'none';
+  if (!localReal) return 'pull';
+  const localAt = local.updatedAt ?? '';
+  if (localAt && localAt === cloud.updatedAt) return 'none';
+  if (!lastSyncedAt) return 'conflict'; // pehli dafa, dono taraf asal data
+  const localChanged = localAt > lastSyncedAt;
+  const cloudChanged = cloud.updatedAt > lastSyncedAt;
+  if (localChanged && cloudChanged) return 'conflict';
+  if (cloudChanged) return 'pull';
+  if (localChanged) return 'push';
+  return 'none';
+}
+
+/** Cloud doc banao — secrets strip, size check. Bara ho to null + wajah. */
+export function buildCloudDoc(
+  state: AppState, device: string, appVersion: string,
+): { doc: CloudDoc } | { error: string } {
+  const clean = sanitizeStateForExport(state);
+  clean.pendingChanges = 0;
+  const stateJson = JSON.stringify(clean);
+  if (new TextEncoder().encode(stateJson).length > MAX_CLOUD_BYTES) {
+    return { error: 'Data boht bara hai (tasveerein zyada hain) — cloud sync nahi hua, hisaab is device par mehfooz hai. Tasveerein kam karke dobara koshish karein.' };
+  }
+  return {
+    doc: {
+      stateJson,
+      updatedAt: state.updatedAt ?? new Date().toISOString(),
+      device, appVersion,
+    },
+  };
+}
+
+/** Cloud doc se state — kharab data par null, aadha hisaab kabhi nahi. */
+export function parseCloudDoc(doc: CloudDoc | null | undefined): AppState | null {
+  if (!doc?.stateJson) return null;
+  try {
+    const raw = JSON.parse(doc.stateJson) as Partial<AppState>;
+    if (!Array.isArray(raw.workers) || !Array.isArray(raw.projects)) return null;
+    return normalizeState(raw);
+  } catch { return null; }
+}
+
+/** Device ka chhota naam (conflict sheet mein dikhane ke liye). */
+export function deviceLabel(ua: string = navigator.userAgent): string {
+  if (/Android/i.test(ua)) return 'Android phone';
+  if (/Electron/i.test(ua)) return 'PC app';
+  if (/Windows/i.test(ua)) return 'Windows PC';
+  if (/iPhone|iPad/i.test(ua)) return 'iPhone/iPad';
+  return 'Browser';
+}
+
+/* ---------- per-Gmail sync meta (is device par) ---------- */
+const metaKey = (uid: string) => `tdk-gmail-sync-${uid}`;
+export interface SyncMeta { lastSyncedAt: string; lastSyncAt: string }
+export function loadSyncMeta(uid: string): SyncMeta | null {
+  try {
+    const raw = localStorage.getItem(metaKey(uid));
+    return raw ? JSON.parse(raw) as SyncMeta : null;
+  } catch { return null; }
+}
+export function saveSyncMeta(uid: string, meta: SyncMeta): void {
+  try { localStorage.setItem(metaKey(uid), JSON.stringify(meta)); } catch { /* optional */ }
+}
+
+/* ---------- Firebase (lazy init, app baghair login bhi chalti hai) ---------- */
+
+type Fb = { app: FirebaseApp; auth: Auth; db: Firestore };
+let fbPromise: Promise<Fb> | null = null;
+async function fb(): Promise<Fb> {
+  if (!fbPromise) {
+    fbPromise = (async () => {
+      const app = initializeApp(FIREBASE_CONFIG);
+      const auth = getAuth(app);
+      try { await setPersistence(auth, browserLocalPersistence); } catch { /* default chalega */ }
+      return { app, auth, db: getFirestore(app) };
+    })();
+  }
+  return fbPromise;
+}
+
+const toUser = (u: User | null): GmailUser | null =>
+  u ? { uid: u.uid, email: u.email ?? '', name: u.displayName ?? '', photo: u.photoURL ?? '' } : null;
+
+/** Login state suno. Redirect se wapas aaye hon to woh bhi pakro. */
+export async function watchGmailUser(cb: (u: GmailUser | null) => void): Promise<() => void> {
+  const { auth } = await fb();
+  getRedirectResult(auth).catch(() => { /* redirect na hua ho to khamosh */ });
+  return onAuthStateChanged(auth, u => cb(toUser(u)));
+}
+
+/**
+ * Google sign-in: popup pehle; popup band/block ho to redirect.
+ * Electron (file://) mein Google login wapas nahi aa sakta — saaf
+ * Urdu error, jhoota dawa nahi (online link se login ho sakta hai).
+ */
+export async function signInWithGmail(): Promise<void> {
+  if (location.protocol === 'file:') {
+    throw new Error('PC app ke andar Gmail login nahi khulta — online link (kingaamir022-sketch.github.io/theke-daar-khata) par login karke wahi data milega, ya phone app se login karein.');
+  }
+  const { auth } = await fb();
+  const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
+  try {
+    await signInWithPopup(auth, provider);
+  } catch (e) {
+    const code = (e as { code?: string }).code ?? '';
+    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment',
+      'auth/cancelled-popup-request'].includes(code)) {
+      await signInWithRedirect(auth, provider);
+      return;
+    }
+    if (code === 'auth/popup-closed-by-user') throw new Error('Login wali window band ho gayi — dobara koshish karein.');
+    if (code === 'auth/network-request-failed') throw new Error('Internet nahi hai — internet aane par login karein, hisaab is device par mehfooz hai.');
+    if (code === 'auth/unauthorized-domain') throw new Error('Is address se Gmail login ki ijazat nahi — online link ya phone app se login karein.');
+    throw new Error('Gmail login nahi hua — internet check karke dobara koshish karein.');
+  }
+}
+
+export async function signOutGmail(): Promise<void> {
+  const { auth } = await fb();
+  await signOut(auth);
+}
+
+async function stateDocRef(uid: string) {
+  const { db } = await fb();
+  return doc(db, 'users', uid, 'state', 'main');
+}
+
+export async function fetchCloudDoc(uid: string): Promise<CloudDoc | null> {
+  const snap = await getDoc(await stateDocRef(uid));
+  return snap.exists() ? snap.data() as CloudDoc : null;
+}
+
+export async function pushCloudDoc(uid: string, docData: CloudDoc): Promise<void> {
+  await setDoc(await stateDocRef(uid), docData);
+}

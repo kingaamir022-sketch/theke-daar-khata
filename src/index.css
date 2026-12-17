@@ -881,3 +881,14 @@ th{font-size:14px}
 .security-card{border:1.5px solid var(--primary-soft)}
 .security-list{margin:.4rem 0 0;padding-inline-start:1.3rem;display:grid;gap:.45rem;font-size:.98rem;line-height:1.9}
 .security-list li::marker{color:var(--primary)}
+
+/* Gmail login card / button / chip (v1.6.0) */
+.gmail-card{border:1.5px solid #BFDBFE}
+[data-theme="dark"] .gmail-card{border-color:#1E40AF}
+.gmail-btn{background:#fff;color:#1F2937;border:1.5px solid #D1D5DB;font-weight:800;
+  display:inline-flex;align-items:center;gap:.6rem;box-shadow:0 6px 16px -10px rgba(15,23,42,.45)}
+.gmail-btn:hover{border-color:#9CA3AF}
+.gmail-btn-big{min-height:58px;font-size:1.08rem;padding:.7rem 1.4rem;border-radius:16px}
+.gmail-chip{display:inline-flex;align-items:center;gap:.45rem;cursor:pointer;max-width:100%;
+  overflow-wrap:anywhere;text-align:start;font:inherit}
+.gmail-photo{width:56px;height:56px;border-radius:50%;object-fit:cover;flex:none;border:2px solid #BFDBFE}

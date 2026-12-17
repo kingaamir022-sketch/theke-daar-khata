@@ -141,3 +141,30 @@ export async function loadAutoBackup(key: string): Promise<AppState | null> {
     return row ? normalizeState((row.value as { state: AppState }).state) : null;
   } catch { return null; }
 }
+
+/* ---------- per-Gmail local backup (v1.6.0) ----------
+ * Doosri Gmail login / cloud pull se pehle maujooda local hisaab ka
+ * snapshot us Gmail ke naam par mehfooz — hisaab kabhi ghayab nahi. */
+const UID_BACKUP_PREFIX = 'uid-backup-';
+export async function saveUidBackup(uid: string, state: AppState): Promise<void> {
+  const value = { at: new Date().toISOString(), state };
+  try {
+    const ok = (await withTimeout(db.kv.put({ key: UID_BACKUP_PREFIX + uid, value }), 2500)) !== undefined;
+    if (ok) return;
+  } catch { /* localStorage fallback */ }
+  lsSet(UID_BACKUP_PREFIX + uid, JSON.stringify(value));
+}
+export async function loadUidBackup(uid: string): Promise<{ at: string; state: AppState } | null> {
+  try {
+    const row = await withTimeout(db.kv.get(UID_BACKUP_PREFIX + uid), 2500);
+    if (row) {
+      const v = row.value as { at: string; state: AppState };
+      return { at: v.at, state: normalizeState(v.state) };
+    }
+  } catch { /* fall through */ }
+  try {
+    const raw = lsGet(UID_BACKUP_PREFIX + uid);
+    if (raw) { const v = JSON.parse(raw) as { at: string; state: AppState }; return { at: v.at, state: normalizeState(v.state) }; }
+  } catch { /* none */ }
+  return null;
+}
