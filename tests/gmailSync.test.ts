@@ -86,3 +86,18 @@ describe('koi bhi Gmail login — owner tak mehdood nahi (v1.6.2)', () => {
     expect(cloudDocPath('uid-aamir')).not.toBe(cloudDocPath('uid-doosra-banda'));
   });
 });
+
+import { gmailErrorMessage, REDIRECT_FALLBACK_CODES } from '../src/lib/gmailSync';
+describe('v1.7.1 Gmail login error mapping + redirect fallback', () => {
+  it('har error ka Urdu matlab + asal code dikhta hai', () => {
+    expect(gmailErrorMessage({ code: 'auth/unauthorized-domain' })).toContain('auth/unauthorized-domain');
+    expect(gmailErrorMessage({ code: 'auth/network-request-failed' })).toContain('Internet nahi');
+    expect(gmailErrorMessage({ code: 'auth/operation-not-allowed' })).toContain('auth/operation-not-allowed');
+    expect(gmailErrorMessage(new Error('x'))).not.toContain('undefined');
+  });
+  it('popup rukne wale code redirect par jate hain', () => {
+    for (const c of ['auth/popup-blocked','auth/popup-closed-by-user','auth/internal-error','auth/web-storage-unsupported'])
+      expect(REDIRECT_FALLBACK_CODES).toContain(c);
+    expect(REDIRECT_FALLBACK_CODES).not.toContain('auth/unauthorized-domain');
+  });
+});

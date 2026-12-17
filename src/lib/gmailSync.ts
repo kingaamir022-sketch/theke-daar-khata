@@ -163,10 +163,43 @@ const toUser = (u: User | null): GmailUser | null =>
   u ? { uid: u.uid, email: u.email ?? '', name: u.displayName ?? '', photo: u.photoURL ?? '' } : null;
 
 /** Login state suno. Redirect se wapas aaye hon to woh bhi pakro. */
-export async function watchGmailUser(cb: (u: GmailUser | null) => void): Promise<() => void> {
+export async function watchGmailUser(
+  cb: (u: GmailUser | null) => void,
+  onError?: (message: string) => void,
+): Promise<() => void> {
   const { auth } = await fb();
-  getRedirectResult(auth).catch(() => { /* redirect na hua ho to khamosh */ });
+  // Redirect se wapas aane par error aye to chhupao mat — asal code
+  // ke saath user ko dikhao (v1.7.1, screenshot se wajah pata chale).
+  getRedirectResult(auth).catch(e => { onError?.(gmailErrorMessage(e)); });
   return onAuthStateChanged(auth, u => cb(toUser(u)));
+}
+
+/** Popup fail ho to redirect par jane wale error code. */
+export const REDIRECT_FALLBACK_CODES = [
+  'auth/popup-blocked', 'auth/popup-closed-by-user',
+  'auth/cancelled-popup-request',
+  'auth/operation-not-supported-in-this-environment',
+  'auth/web-storage-unsupported', 'auth/internal-error',
+];
+
+/** Asal Firebase error ka saaf Urdu matlab + code chhoti line mein. */
+export function gmailErrorMessage(e: unknown): string {
+  const code = (e as { code?: string })?.code ?? '';
+  const matlab: Record<string, string> = {
+    'auth/popup-blocked': 'Browser ne login wali window rok di',
+    'auth/popup-closed-by-user': 'Login wali window band ho gayi',
+    'auth/cancelled-popup-request': 'Login wali window ruk gayi',
+    'auth/unauthorized-domain': 'Is address se Gmail login ki ijazat nahi — online link ya phone app se login karein',
+    'auth/operation-not-allowed': 'Google login abhi on nahi hai',
+    'auth/network-request-failed': 'Internet nahi hai — internet aane par login karein, hisaab is device par mehfooz hai',
+    'auth/web-storage-unsupported': 'Browser ne login ki jagah rok di',
+    'auth/internal-error': 'Login mein rukawat aa gayi',
+    'auth/invalid-api-key': 'App ki Google setting mein masla hai',
+    'auth/app-not-authorized': 'App ki Google setting mein masla hai',
+    'auth/user-disabled': 'Yeh Gmail band hai',
+  };
+  const base = matlab[code] ?? 'Gmail login nahi hua — dobara koshish karein';
+  return code ? `${base} (${code})` : base;
 }
 
 /**
@@ -190,15 +223,14 @@ export async function signInWithGmail(): Promise<void> {
     await signInWithPopup(auth, provider);
   } catch (e) {
     const code = (e as { code?: string }).code ?? '';
-    if (['auth/popup-blocked', 'auth/operation-not-supported-in-this-environment',
-      'auth/cancelled-popup-request'].includes(code)) {
-      await signInWithRedirect(auth, provider);
-      return;
+    // Popup wala tareeqa Edge/Chrome ki rok (popup block, third-party
+    // storage, window band) se rukta hai — khud redirect par chale
+    // jao, wahi page Google par jayega aur login karke wapas ayega.
+    if (REDIRECT_FALLBACK_CODES.includes(code)) {
+      try { await signInWithRedirect(auth, provider); return; }
+      catch (e2) { throw new Error(gmailErrorMessage(e2)); }
     }
-    if (code === 'auth/popup-closed-by-user') throw new Error('Login wali window band ho gayi — dobara koshish karein.');
-    if (code === 'auth/network-request-failed') throw new Error('Internet nahi hai — internet aane par login karein, hisaab is device par mehfooz hai.');
-    if (code === 'auth/unauthorized-domain') throw new Error('Is address se Gmail login ki ijazat nahi — online link ya phone app se login karein.');
-    throw new Error('Gmail login nahi hua — internet check karke dobara koshish karein.');
+    throw new Error(gmailErrorMessage(e));
   }
 }
 

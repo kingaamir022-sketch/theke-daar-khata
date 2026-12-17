@@ -239,7 +239,7 @@ export default function App() {
         // Pehle wale (ya baghair-login wale) hisaab ka snapshot mehfooz.
         void saveUidBackup(prev?.uid ?? 'pre-login', cur).then(begin);
       } else begin();
-    }).then(fn => { unsub = fn; }).catch(() => { /* Firebase na khule to app local chalti hai */ });
+    }, msg => showToast(msg)).then(fn => { unsub = fn; }).catch(() => { /* Firebase na khule to app local chalti hai */ });
     return () => unsub?.();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
