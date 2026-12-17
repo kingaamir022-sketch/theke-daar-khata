@@ -8,7 +8,7 @@ import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loa
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
-import { APP_VERSION, checkForUpdate, currentPlatform, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, type UpdateInfo } from './lib/version';
+import { APP_VERSION, checkForUpdate, currentPlatform, mergeUpdateCheck, sanitizeCachedUpdate, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS, type UpdateInfo } from './lib/version';
 import { canOpenUpdateUrl, chooseInstallFlow } from './lib/installer';
 import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedBackup, loadPinLock, mergeRestoredSecrets, pinLockRemainingMs, registerPinFailure, safeLogoSrc, sanitizeStateForExport, savePinLock, verifyPin } from './lib/security';
 import { Icon, Logo, Avatar } from './icons';
@@ -75,33 +75,62 @@ export default function App() {
   const pushTimer = useRef<number>(0);
   useEffect(() => { stateRef.current = state; }, [state]);
 
-  // Silent update check on launch (throttled to once per 6 hours; offline
-  // or rate-limited simply stays quiet). Cached result shows the banner
-  // instantly on relaunch without waiting for the network.
+  // Update notification (user rule 2026-12-16, mukammal set v1.6.1):
+  // app khulte hi HAR dafa check (6 ghante wali rok khatam — usi se banner
+  // der se aata tha), internet wapas aane par dobara, app khuli rahe to
+  // har 30 minute. Update ho jaye to banner bilkul hat jaye, purani cache
+  // se bhi na aye; "Baad mein" sirf usi version ke liye.
+  const updateCheckingRef = useRef(false);
+  const applyUpdateInfo = (fresh: UpdateInfo) => {
+    let dismissed: string | null = null;
+    try { dismissed = localStorage.getItem('tdk-update-dismissed'); } catch { /* optional */ }
+    setUpdateInfo(prev => {
+      const merged = mergeUpdateCheck(prev, fresh, dismissed);
+      setUpdateDismissed(!!merged.dismissedVersion && merged.info?.version === merged.dismissedVersion);
+      try {
+        if (merged.info) localStorage.setItem('tdk-update-info', JSON.stringify(merged.info));
+        if (merged.dismissedVersion) localStorage.setItem('tdk-update-dismissed', merged.dismissedVersion);
+        else localStorage.removeItem('tdk-update-dismissed');
+        localStorage.setItem('tdk-last-update-check', String(Date.now()));
+      } catch { /* storage optional */ }
+      return merged.info;
+    });
+  };
+  const runUpdateCheck = () => {
+    if (updateCheckingRef.current) return; // double check ek saath nahi
+    updateCheckingRef.current = true;
+    checkForUpdate()
+      .then(info => { if (info.status !== 'unknown') applyUpdateInfo(info); })
+      .catch(() => { /* offline/rate-limit: khamoshi, purana banner mehfooz */ })
+      .finally(() => { updateCheckingRef.current = false; });
+  };
   useEffect(() => {
     try {
       const dismissed = localStorage.getItem('tdk-update-dismissed');
       const cachedRaw = localStorage.getItem('tdk-update-info');
       const cached = cachedRaw ? sanitizeCachedUpdate(JSON.parse(cachedRaw) as UpdateInfo) : null;
-      // Update ho chuka hai to purana cached banner + dismiss saaf, aur
-      // 6-hour throttle ke bawajood ek fresh check (notification hat jaye).
+      // Update ho chuka hai to purana cached banner + dismiss foran saaf.
       const staleCache = !!cachedRaw && cached?.status !== (JSON.parse(cachedRaw) as UpdateInfo).status;
       if (staleCache) {
         localStorage.setItem('tdk-update-info', JSON.stringify(cached));
         localStorage.removeItem('tdk-update-dismissed');
-        localStorage.removeItem('tdk-last-update-check');
+        setUpdateDismissed(false);
+      } else if (dismissed && cached?.version === dismissed) {
+        setUpdateDismissed(true);
       }
-      if (!staleCache && dismissed && cached?.version === dismissed) setUpdateDismissed(true);
-      const last = Number(localStorage.getItem('tdk-last-update-check') || 0);
-      if (!staleCache && !shouldAutoCheck(last)) return;
-      localStorage.setItem('tdk-last-update-check', String(Date.now()));
-      checkForUpdate().then(info => {
-        if (info.status === 'unknown') return;
-        setUpdateInfo(info);
-        try { localStorage.setItem('tdk-update-info', JSON.stringify(info)); } catch { /* storage optional */ }
-        if (info.status === 'update' && info.version !== dismissed) setUpdateDismissed(false);
-      }).catch(() => { /* never error-spam on launch */ });
     } catch { /* storage unavailable — update check is best-effort */ }
+    runUpdateCheck(); // khulte hi har dafa, koi rok nahi
+    const timer = window.setInterval(runUpdateCheck, UPDATE_CHECK_INTERVAL_MS);
+    const onOnline = () => runUpdateCheck();
+    const onVisible = () => { if (document.visibilityState === 'visible') runUpdateCheck(); };
+    window.addEventListener('online', onOnline);
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener('online', onOnline);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
   const dismissUpdate = () => {
     setUpdateDismissed(true);
@@ -282,7 +311,7 @@ export default function App() {
     { id: 'report', label: L.report, ico: 'chart' },
   ];
   const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
-  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
+  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
 
   return (
     <div className="layout">
@@ -373,7 +402,7 @@ type Ctx = {
   setSiteId: (v: string) => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
   setLedgerPerson: (v: string) => void; ledgerPerson: string; online: boolean; setUnlocked: (v: boolean) => void;
   success: (m?: string) => void; role: Role; setRole: (r: Role) => void;
-  updateInfo: UpdateInfo | null; setUpdateInfo: (i: UpdateInfo | null) => void;
+  updateInfo: UpdateInfo | null; setUpdateInfo: (i: UpdateInfo | null) => void; applyUpdateInfo: (i: UpdateInfo) => void;
   updateDismissed: boolean; dismissUpdate: () => void;
   gmailUser: GmailUser | null; syncPhase: SyncPhase; gmailLastSync: string; gmailBusy: boolean;
   gmailLogin: () => void; gmailLogout: () => void; gmailSyncNow: () => void;
@@ -2606,21 +2635,16 @@ function Settings(c: Ctx) {
         <p className="small muted">{L.firstInstallGuide}</p>
         {updateMsg && <p className="small" role="status">{updateMsg}</p>}
         <div className="row wrap">
-          {c.updateInfo?.status === 'update'
-            ? <UpdateButton info={c.updateInfo} L={L} showToast={c.showToast} />
-            : <button className="btn btn-primary" disabled={updateChecking} onClick={async () => {
-                if (updateChecking) return;
-                setUpdateChecking(true); setUpdateMsg(L.checkingUpdate);
-                const info = await checkForUpdate(platform);
-                try {
-                  localStorage.setItem('tdk-last-update-check', String(Date.now()));
-                  if (info.status !== 'unknown') localStorage.setItem('tdk-update-info', JSON.stringify(info));
-                } catch { /* storage optional */ }
-                c.setUpdateInfo(info);
-                setUpdateChecking(false);
-                setUpdateMsg(info.status === 'update' ? `${L.updateAvailable} — v${info.version}`
-                  : info.status === 'latest' ? `✓ ${L.upToDate}` : `✗ ${L.updateCheckFailed}`);
-              }}><Icon name="download" />{updateChecking ? L.checkingUpdate : L.updateCheck}</button>}
+          {c.updateInfo?.status === 'update' && <UpdateButton info={c.updateInfo} L={L} showToast={c.showToast} />}
+          <button className="btn btn-primary" disabled={updateChecking} onClick={async () => {
+            if (updateChecking) return;
+            setUpdateChecking(true); setUpdateMsg(L.checkingUpdate);
+            const info = await checkForUpdate(platform);
+            if (info.status !== 'unknown') c.applyUpdateInfo(info);
+            setUpdateChecking(false);
+            setUpdateMsg(info.status === 'update' ? `${L.updateAvailable} — v${info.version}`
+              : info.status === 'latest' ? `✓ ${L.upToDate} — v${APP_VERSION}` : `✗ ${L.updateCheckFailed}`);
+          }}><Icon name="download" />{updateChecking ? L.checkingUpdate : L.updateCheck}</button>
         </div>
         <p className="small muted">{L.updateDataSafe}</p>
         <p className="small muted">{L.playProtectNote}</p>

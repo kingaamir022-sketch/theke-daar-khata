@@ -22,13 +22,16 @@ import { isOfficialUpdateUrl } from './security';
  */
 
 /** Bump together with package.json "version" for every release. */
-export const APP_VERSION = '1.6.0';
+export const APP_VERSION = '1.6.1';
 
 export const RELEASES_LATEST_API =
   'https://api.github.com/repos/kingaamir022-sketch/theke-daar-khata/releases/latest';
 
-/** Auto-check at most once per this interval; manual check ignores it. */
-export const UPDATE_CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000;
+/** App khuli rahe to itni der baad dobara auto-check. App khulte hi aur
+ * internet wapas aane par check hamesha hota hai (koi rok nahi) — pehle
+ * 6 ghante wali rok se nayi update ka banner der se aata tha (user
+ * shikayat 2026-12-16: "update walay notification set karo"). */
+export const UPDATE_CHECK_INTERVAL_MS = 30 * 60 * 1000;
 
 export type UpdatePlatform = 'android' | 'windows' | 'web';
 
@@ -195,8 +198,33 @@ export function shouldShowUpdateBanner(
   return !!clean && clean.status === 'update' && !!clean.version && clean.version !== dismissedVersion;
 }
 
-/** Throttle for the silent launch check. */
+/** Periodic (app khuli rehne par) check ki rok; launch/online/manual par nahi. */
 export function shouldAutoCheck(lastCheckAt: number | null | undefined, now: number = Date.now()): boolean {
   if (!lastCheckAt || !Number.isFinite(lastCheckAt)) return true;
   return now - lastCheckAt >= UPDATE_CHECK_INTERVAL_MS;
+}
+
+/**
+ * Fresh check ka natija purani halat par lagao — saaf usool:
+ * - "unknown" (offline/rate-limit): purani halat jaisi hai waisi rahe,
+ *   banner ghayab na ho, jhooti "latest" bhi na bane.
+ * - "latest" (update ho chuka / sab se naya): banner khatam, dismiss saaf.
+ * - "update": banner aye; "Baad mein" sirf usi version ke liye, agli
+ *   version par dismiss khud khatam aur banner phir aye.
+ */
+export function mergeUpdateCheck(
+  prev: UpdateInfo | null | undefined,
+  fresh: UpdateInfo,
+  dismissedVersion: string | null | undefined,
+  current: string = APP_VERSION,
+): { info: UpdateInfo | null; dismissedVersion: string | null } {
+  if (fresh.status === 'unknown') {
+    return { info: sanitizeCachedUpdate(prev, current), dismissedVersion: dismissedVersion ?? null };
+  }
+  const clean = sanitizeCachedUpdate(fresh, current) ?? fresh;
+  if (clean.status !== 'update') return { info: clean, dismissedVersion: null };
+  return {
+    info: clean,
+    dismissedVersion: dismissedVersion === clean.version ? (dismissedVersion ?? null) : null,
+  };
 }

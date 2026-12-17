@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import pkg from '../package.json';
 import {
   APP_VERSION, checkForUpdate, compareVersions, detectPlatform, evaluateRelease,
-  isNewerVersion, parseVersion, pickAsset, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS,
+  isNewerVersion, mergeUpdateCheck, parseVersion, pickAsset, sanitizeCachedUpdate, shouldAutoCheck, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS,
 } from '../src/lib/version';
 
 const DL = 'https://github.com/kingaamir022-sketch/theke-daar-khata/releases/download/v1.2.0';
@@ -93,13 +93,41 @@ describe('checkForUpdate fails soft', () => {
   });
 });
 
-describe('auto-check throttle', () => {
-  it('checks first time, then at most once per interval', () => {
+describe('auto-check interval (v1.6.1: 6 ghante wali rok khatam)', () => {
+  it('periodic check har 30 minute; launch/online/manual par rok nahi', () => {
+    expect(UPDATE_CHECK_INTERVAL_MS).toBe(30 * 60 * 1000);
     const now = 1_000_000_000;
     expect(shouldAutoCheck(null, now)).toBe(true);
     expect(shouldAutoCheck(0, now)).toBe(true);
     expect(shouldAutoCheck(now - 1000, now)).toBe(false);
     expect(shouldAutoCheck(now - UPDATE_CHECK_INTERVAL_MS, now)).toBe(true);
+  });
+});
+
+describe('mergeUpdateCheck — notification set (v1.6.1)', () => {
+  const upd = (version: string) => ({ status: 'update' as const, version, platform: 'android' as const });
+  it('unknown (offline) par purana banner mehfooz, ghayab nahi', () => {
+    const m = mergeUpdateCheck(upd('1.7.0'), { status: 'unknown', platform: 'android' }, null, '1.6.1');
+    expect(m.info?.status).toBe('update');
+    expect(shouldShowUpdateBanner(m.info, m.dismissedVersion, '1.6.1')).toBe(true);
+  });
+  it('update ho gaya (latest) to banner khatam + dismiss saaf', () => {
+    const m = mergeUpdateCheck(upd('1.7.0'), { status: 'latest', version: '1.7.0', platform: 'android' }, '1.7.0', '1.7.0');
+    expect(m.info?.status).toBe('latest');
+    expect(m.dismissedVersion).toBeNull();
+    expect(shouldShowUpdateBanner(m.info, m.dismissedVersion, '1.7.0')).toBe(false);
+  });
+  it('"Baad mein" sirf usi version; agli version par banner phir aye', () => {
+    const same = mergeUpdateCheck(null, upd('1.7.0'), '1.7.0', '1.6.1');
+    expect(shouldShowUpdateBanner(same.info, same.dismissedVersion, '1.6.1')).toBe(false);
+    const next = mergeUpdateCheck(same.info, upd('1.8.0'), same.dismissedVersion, '1.6.1');
+    expect(next.dismissedVersion).toBeNull();
+    expect(shouldShowUpdateBanner(next.info, next.dismissedVersion, '1.6.1')).toBe(true);
+  });
+  it('purani cache (update ho chuka) unknown check par bhi banner nahi', () => {
+    const m = mergeUpdateCheck(upd('1.6.1'), { status: 'unknown', platform: 'android' }, null, '1.6.1');
+    expect(m.info?.status).toBe('latest');
+    expect(shouldShowUpdateBanner(m.info, m.dismissedVersion, '1.6.1')).toBe(false);
   });
 });
 
