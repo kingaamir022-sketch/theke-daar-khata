@@ -22,7 +22,7 @@ import { isOfficialUpdateUrl } from './security';
  */
 
 /** Bump together with package.json "version" for every release. */
-export const APP_VERSION = '1.7.5';
+export const APP_VERSION = '1.7.6';
 
 export const RELEASES_LATEST_API =
   'https://api.github.com/repos/kingaamir022-sketch/theke-daar-khata/releases/latest';
