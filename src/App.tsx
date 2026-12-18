@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, moveWorkerToSite, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
 import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
@@ -54,7 +54,9 @@ export default function App() {
     return ['home','attendance','money','people','report','settings','send','quotation'].includes(h) ? h : 'home';
   });
   const setTab = (v: Tab) => { setTabRaw(v); history.replaceState(null, '', '#' + v); };
-  const [siteId, setSiteId] = useState<string>('');
+  const [siteId, setSiteIdRaw] = useState<string>(() => { try { return localStorage.getItem('tdk-site-id') ?? ''; } catch { return ''; } });
+  const setSiteId = (v: string) => { setSiteIdRaw(v); try { localStorage.setItem('tdk-site-id', v); } catch { /* ignore */ } };
+  const [peopleForm, setPeopleForm] = useState<'' | 'owner' | 'site' | 'worker'>('');
   const [unlocked, setUnlocked] = useState(false);
   const [toast, setToast] = useState('');
   const [undoFn, setUndoFn] = useState<(() => void) | null>(null);
@@ -302,7 +304,8 @@ export default function App() {
   if (!state) return <div style={{ maxWidth: 720, margin: '40px auto', padding: 20 }}>
     <div className="skeleton" /><div className="skeleton" /><div className="skeleton" /></div>;
   const L = t(state.settings.lang);
-  const site = state.projects.find(p => p.id === siteId) ?? state.projects[0];
+  const effectiveSiteId = resolveSiteId(state, siteId);
+  const site = state.projects.find(p => p.id === effectiveSiteId);
 
   const anyPin = !!(state.settings.rolePins.owner || state.settings.rolePins.munshi || state.settings.rolePins.viewer || state.settings.pinHash);
   // Vexora-style login screen pehle (user order 2026-12-16): Continue
@@ -338,7 +341,7 @@ export default function App() {
     { id: 'report', label: L.report, ico: 'chart' },
   ];
   const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
-  const ctx = { state, update, L, site, siteId, setSiteId, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
+  const ctx = { state, update, L, site, siteId: effectiveSiteId, setSiteId, peopleForm, setPeopleForm, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
 
   return (
     <div className="layout">
@@ -426,7 +429,7 @@ export default function App() {
 type Ctx = {
   state: AppState; update: (fn: (s: AppState) => void, a?: string, d?: string, o?: string, n?: string) => void;
   L: ReturnType<typeof t>; site: AppState['projects'][0] | undefined; siteId: string;
-  setSiteId: (v: string) => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
+  setSiteId: (v: string) => void; peopleForm: '' | 'owner' | 'site' | 'worker'; setPeopleForm: (v: '' | 'owner' | 'site' | 'worker') => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
   setLedgerPerson: (v: string) => void; ledgerPerson: string; online: boolean; setUnlocked: (v: boolean) => void;
   success: (m?: string) => void; role: Role; setRole: (r: Role) => void;
   updateInfo: UpdateInfo | null; setUpdateInfo: (i: UpdateInfo | null) => void; applyUpdateInfo: (i: UpdateInfo) => void;
@@ -774,6 +777,26 @@ function SiteChips({ state, siteId, setSiteId }: Ctx) {
   );
 }
 
+function SiteSwitcher(c: Ctx) {
+  const { state, L } = c;
+  return (
+    <section className="card mb site-switcher">
+      <h3><Icon name="home" />{L.chooseSite}</h3>
+      {state.projects.map(pr => { const ss = siteSummary(state, pr); const active = c.site?.id === pr.id; return (
+        <button key={pr.id} type="button" className={'site-card' + (active ? ' active' : '')} onClick={() => c.setSiteId(pr.id)}>
+          <span className="row wrap"><b className="grow">{active ? '✓ ' : ''}{pr.name}</b>
+            <span className="chip">{ss.owner?.name ?? ''}</span>
+            <span className="chip chip-blue">{ss.memberCount} {L.worker}</span></span>
+          <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{fmtRs(ss.remaining)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b></span>
+        </button>); })}
+      {!state.projects.length && <p className="muted">{L.addSiteFirst}</p>}
+      {c.site && <p className="small mt"><span className="chip chip-green">✓ {c.site.name} — {L.thisSiteOnly}</span></p>}
+      <button className="btn btn-accent mt" disabled={c.role === 'viewer'}
+        onClick={() => { c.setPeopleForm('site'); c.setTab('people'); }}>+ {L.addSite}</button>
+    </section>
+  );
+}
+
 let reminderNotified = false;
 /** Mazdoor + Mistri kul: kul dihaadiyan, dihaadiyon ki kul raqam, kul diya gaya, baqaya.
  *  Mistri / mazdoor alag line bhi. Removed bande aur voided record shamil nahi. */
@@ -844,7 +867,7 @@ function Home(c: Ctx) {
         <div className="today-date num">{new Date().toLocaleDateString(state.settings.lang === 'ur' ? 'ur-PK' : 'en-GB', { timeZone: PK_TZ, day: 'numeric', month: 'long', year: 'numeric' })}</div>
         <span className="chip chip-green">{L.pkDate}</span>
       </div>
-      <SiteChips {...c} />
+      <SiteSwitcher {...c} />
       <section className="hero">
         <div className="hero-label"><Icon name="hand" size={19} />{L.toReceive}</div>
         <div className="hero-amount">{fmtRs(toReceive)}</div>
@@ -953,6 +976,8 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const [rows, setRows] = useState<BatchAttRow[]>(() => defaultBatchRows(state, today(), c.site?.id));
   const plan = planBatchAttendance(state, date, rows);
   const changeDate = (d: string) => { setDate(d); setRows(defaultBatchRows(state, d, c.site?.id)); };
+  useEffect(() => { setRows(defaultBatchRows(state, date, c.site?.id)); /* site badle to list bhi usi site ki */ // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [c.site?.id]);
   const setRow = (workerId: string, patch: Partial<BatchAttRow>) =>
     setRows(rs => rs.map(r => r.workerId === workerId ? { ...r, ...patch } : r));
   const statusLabel = (st: AttStatus) => L[st as keyof typeof L] as string ?? st;
@@ -1869,7 +1894,11 @@ function QuotationView(c: Ctx) {
 
 function People(c: Ctx) {
   const { state, L, update } = c;
-  const [show, setShow] = useState<'' | 'owner' | 'site' | 'worker'>('');
+  const [show, setShowRaw] = useState<'' | 'owner' | 'site' | 'worker'>('');
+  const setShow = (v: '' | 'owner' | 'site' | 'worker') => { setShowRaw(v); c.setPeopleForm(''); };
+  useEffect(() => { if (c.peopleForm) setShowRaw(c.peopleForm); }, [c.peopleForm]);
+  const [workerSite, setWorkerSite] = useState('');
+  const [moveTarget, setMoveTarget] = useState<Record<string, string>>({});
   const [name, setName] = useState(''); const [phone, setPhone] = useState('');
   const [address, setAddress] = useState(''); const [msgLang, setMsgLang] = useState<MsgLang>('roman');
   const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
@@ -1909,7 +1938,9 @@ function People(c: Ctx) {
             <label className="f">{L.type}</label><select className="input" value={wType} onChange={e => setWType(e.target.value as WorkerType)}>
               <option value="mistri">{L.mistri}</option><option value="mazdoor">{L.mazdoor}</option>
               <option value="helper">{L.helper}</option><option value="supplier">{L.supplier}</option></select>
-            <label className="f">{L.site}</label><select className="input" value={c.siteId} onChange={e => c.setSiteId(e.target.value)}>
+            {!state.projects.length && <p><span className="chip chip-red">{L.addSiteFirst}</span></p>}
+            <label className="f">{L.memberSite}</label><select className="input" value={workerSite || c.siteId} onChange={e => setWorkerSite(e.target.value)}>
+              <option value="">{L.pickSiteFirst}</option>
               {state.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
             {wType !== 'supplier' && <><label className="f">{L.type}</label><select className="input" value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
               <option value="daily">{L.dailyWorker}</option><option value="contract">{L.contractWorker}</option></select></>}
@@ -1921,12 +1952,12 @@ function People(c: Ctx) {
               <label className="f">{L.workDesc}</label><input className="input" value={contractDesc} onChange={e => setContractDesc(e.target.value)} /></>}
           </>}
           <div className="row wrap mt">
-            <button className="btn btn-primary" disabled={!name || (show === 'site' && !siteOwner)} onClick={() => {
+            <button className="btn btn-primary" disabled={!name || (show === 'site' && !siteOwner) || (show === 'worker' && !(workerSite || c.siteId))} onClick={() => {
               if (show === 'owner') update(s => s.owners.push({ id: uid(), name, phone, address, notes, lang: msgLang }), 'add-owner', name);
               else if (show === 'site') { const id = uid(); update(s => s.projects.push({ id, name, ownerId: siteOwner, contractAmount: num(siteAmount), startDate, status: siteStatus, notes }), 'add-site', name); c.setSiteId(id); }
               else update(s => {
                 const id = uid();
-                s.workers.push({ id, name, phone, type: wType, projectId: c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang });
+                s.workers.push({ id, name, phone, type: wType, projectId: workerSite || c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang });
                 if (kind === 'daily' && wType !== 'supplier') s.rateHistory.push({ id: uid(), workerId: id, rate: num(rate), effectiveFrom: today() });
               }, 'add-worker', `${name} (${wType})`);
               reset(); c.success('✓ ' + L.save);
@@ -1965,7 +1996,17 @@ function People(c: Ctx) {
             <div className="small muted mt">{w.kind === 'daily' && w.type !== 'supplier' && <>{L.kulDihaadiyan}: <b className="num">{fmtDihaadi(led.dihaadi)}</b>{led.overtimeHours > 0 && <> (+{led.overtimeHours} {L.otHours})</>} · </>}
               {w.type === 'supplier' ? L.bought : L.kulKamai}: <b className="num">{fmtRs(led.earned)}</b></div></div>
           <span className="row wrap person-actions"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(w.id)}>{L.ledger}</button>
-          {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, w.id, w.name, led.balance)}>✕ {L.removePerson}</button>}</span></div>); })}
+          {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, w.id, w.name, led.balance)}>✕ {L.removePerson}</button>}
+          {c.role !== 'viewer' && state.projects.length > 1 && <span className="row wrap">
+            <select className="input" style={{ maxWidth: 190 }} value={moveTarget[w.id] ?? ''} onChange={e => setMoveTarget(m => ({ ...m, [w.id]: e.target.value }))}>
+              <option value="">{L.moveToSite}</option>
+              {state.projects.filter(pr => pr.id !== w.projectId).map(pr => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+            </select>
+            <button className="btn btn-sm" disabled={!moveTarget[w.id]} onClick={() => {
+              const target = moveTarget[w.id];
+              update(s2 => { moveWorkerToSite(s2, w.id, target); }, 'move-worker-site', `${w.name} → ${state.projects.find(pr => pr.id === target)?.name ?? ''}`);
+              c.setSiteId(target); c.showToast('✓ ' + L.movedToSite);
+            }}>→ {L.moveToSite}</button></span>}</span></div>); })}
       {!activeOwners(state).length && !activeWorkers(state).length && <div className="card muted">{L.empty}</div>}
     </div>
   );

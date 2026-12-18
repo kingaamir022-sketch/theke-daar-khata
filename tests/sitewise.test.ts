@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageingReport, defaultBatchRows, ensureSiteLinks, laborTotals, siteMembers, siteSummary, workerLedger } from '../src/lib/logic';
+import { ageingReport, defaultBatchRows, ensureSiteLinks, laborTotals, moveWorkerToSite, resolveSiteId, siteMembers, siteSummary, workerLedger } from '../src/lib/logic';
 import { buildExcelSheets } from '../src/lib/excel';
 import { monthlyReport } from '../src/lib/phase23';
 import { emptyState, normalizeState } from '../src/lib/store';
@@ -117,5 +117,28 @@ describe('Site-wise system (v1.7.0) — har makan alag', () => {
     // normalizeState bhi migration chalata hai (load/restore par)
     const raw = twoSites(); raw.attendance[2].projectId = '';
     expect(normalizeState(raw).attendance[2].projectId).toBe('p2');
+  });
+});
+
+describe('Site-wise fix v1.7.4 — user shikayat: set nahi hua', () => {
+  it('siteId khali/ghalat ho to pehli site chuni jati hai (member baghair site save nahi)', () => {
+    const s = twoSites();
+    expect(resolveSiteId(s, '')).toBe('p1');
+    expect(resolveSiteId(s, 'ghalat')).toBe('p1');
+    expect(resolveSiteId(s, 'p2')).toBe('p2');
+    expect(resolveSiteId(emptyState(), '')).toBe('');
+  });
+  it('member doosri site move: haazri/paisay saath, balance waisa hi, lists alag', () => {
+    const s = twoSites();
+    const before = workerLedger(s, 'w2').balance;
+    expect(moveWorkerToSite(s, 'w2', 'p1')).toBeGreaterThan(1);
+    expect(siteMembers(s, 'p1').map(w => w.id).sort()).toEqual(['w1', 'w2']);
+    expect(siteMembers(s, 'p2')).toEqual([]);
+    expect(s.attendance.find(a => a.id === 'a3')?.projectId).toBe('p1');
+    expect(s.workerPayments.find(p => p.id === 'wp2')?.projectId).toBe('p1');
+    expect(workerLedger(s, 'w2').balance).toBe(before);
+    expect(defaultBatchRows(s, '2026-12-13', 'p2')).toEqual([]);
+    expect(moveWorkerToSite(s, 'w2', 'p1')).toBe(0); // wahi site, kuch nahi
+    expect(moveWorkerToSite(s, 'w2', 'ghalat')).toBe(0);
   });
 });

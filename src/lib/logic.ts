@@ -577,6 +577,25 @@ export function undoBatchAttendance(state: AppState, snapshot: BatchAttSnapshot[
 export const siteMembers = (state: AppState, projectId: string) =>
   activeWorkers(state).filter(w => w.projectId === projectId);
 
+/** Chuni hui site hamesha asal site ho — khali/ghalat id par pehli site.
+ *  (v1.7.4 bug fix: siteId khali rehne se naya member baghair site ke
+ *  save ho jata tha aur list mein nazar hi nahi aata tha.) */
+export function resolveSiteId(state: AppState, siteId: string): string {
+  return state.projects.some(p => p.id === siteId) ? siteId : (state.projects[0]?.id ?? '');
+}
+
+/** Member ko doosri site (makan) mein bhejo: us ki haazri/paisay bhi
+ *  saath jate hain taake har site ka hisaab alag rahe. Balance ek
+ *  rupiya nahi badalta. Kitne record move hue, woh gin kar deta hai. */
+export function moveWorkerToSite(state: AppState, workerId: string, projectId: string): number {
+  const w = state.workers.find(x => x.id === workerId);
+  if (!w || !state.projects.some(p => p.id === projectId) || w.projectId === projectId) return 0;
+  w.projectId = projectId; let n = 1;
+  for (const list of [state.attendance, state.workerPayments, state.naapEntries ?? []])
+    for (const r of list) if (r.workerId === workerId && r.projectId !== projectId) { r.projectId = projectId; n++; }
+  return n;
+}
+
 /** Ek makan ka poora khulasa: malik se mila/baqaya lena, members ka diya/baqaya, kharcha. */
 export function siteSummary(state: AppState, project: Project) {
   const tot = projectTotals(state, project);
