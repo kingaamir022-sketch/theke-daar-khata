@@ -786,7 +786,8 @@ function SiteSwitcher(c: Ctx) {
         <button key={pr.id} type="button" className={'site-card' + (active ? ' active' : '')} onClick={() => c.setSiteId(pr.id)}>
           <span className="row wrap"><b className="grow">{active ? '✓ ' : ''}{pr.name}</b>
             <span className="chip">{ss.owner?.name ?? ''}</span>
-            <span className="chip chip-blue">{ss.memberCount} {L.worker}</span></span>
+            <span className="chip chip-blue">{ss.memberCount} {L.worker}</span>
+            <span className="chip">{pr.contractType === 'daily' ? `${L.contractDailyType} ${fmtRs(pr.ownerDailyRate ?? 0)}` : `${L.contractTotalType} ${fmtRs(pr.contractAmount)}`}</span></span>
           <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{fmtRs(ss.remaining)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b></span>
         </button>); })}
       {!state.projects.length && <p className="muted">{L.addSiteFirst}</p>}
@@ -907,7 +908,8 @@ function Home(c: Ctx) {
             onClick={() => c.setSiteId(pr.id)}>
             <span className="row wrap"><b className="grow">{pr.name}</b>
               <span className="chip">{ss.owner?.name ?? ''}</span>
-              <span className="chip chip-blue">{ss.memberCount} {L.worker}</span></span>
+              <span className="chip chip-blue">{ss.memberCount} {L.worker}</span>
+            <span className="chip">{pr.contractType === 'daily' ? `${L.contractDailyType} ${fmtRs(pr.ownerDailyRate ?? 0)}` : `${L.contractTotalType} ${fmtRs(pr.contractAmount)}`}</span></span>
             <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{fmtRs(ss.remaining)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b></span>
           </button>); })}
       </div>}
@@ -1562,7 +1564,10 @@ function Money(c: Ctx) {
         <div className="row wrap"><b className="grow">{owner?.name}</b><span className="chip">{L[site.status]}</span></div>
         <div className="progress mt mb"><div style={{ width: pct + '%' }} /></div>
         <div className="stat-grid">
-          <div><div className="muted small">{L.contractAmount}</div><b className="num">{fmtRs(site.contractAmount)}</b></div>
+          {tot.isDaily
+            ? <><div><div className="muted small">{L.ownerDailyRate}</div><b className="num">{fmtRs(tot.ownerDailyRate)}</b></div>
+              <div><div className="muted small">{L.earnedDihaadi}</div><b className="num">{tot.ownerDihaadi}</b></div></>
+            : <div><div className="muted small">{L.contractAmount}</div><b className="num">{fmtRs(site.contractAmount)}</b></div>}
           <div><div className="muted small">{L.variationsTotal}</div><b className="num">{fmtRs(tot.variations)}</b></div>
           <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(tot.contractTotal)}</b></div>
           <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(tot.received)}</b></div>
@@ -1905,6 +1910,7 @@ function People(c: Ctx) {
   const [kind, setKind] = useState<'daily' | 'contract'>('daily');
   const [contractTotal, setContractTotal] = useState(''); const [contractDesc, setContractDesc] = useState('');
   const [siteOwner, setSiteOwner] = useState(''); const [siteAmount, setSiteAmount] = useState('');
+  const [siteContractType, setSiteContractType] = useState<'total'|'daily'>('total'); const [siteDailyRate, setSiteDailyRate] = useState('');
   const [siteStatus, setSiteStatus] = useState<'active' | 'completed'>('active');
   const [cnic, setCnic] = useState(''); const [startDate, setStartDate] = useState(today()); const [notes, setNotes] = useState('');
   const reset = () => { setName(''); setPhone(''); setAddress(''); setCnic(''); setNotes(''); setShow(''); };
@@ -1929,7 +1935,12 @@ function People(c: Ctx) {
           {show === 'site' && <>
             <label className="f">{L.owner}</label><select className="input" value={siteOwner} onChange={e => setSiteOwner(e.target.value)}>
               <option value="">—</option>{activeOwners(state).map(o => <option key={o.id} value={o.id}>{o.name}</option>)}</select>
-            <label className="f">{L.contractAmount}</label><input className="input num" inputMode="numeric" value={siteAmount} onChange={e => setSiteAmount(e.target.value)} />
+            {!siteOwner && <p className="small muted">{L.ownerAutoHint}</p>}
+            <label className="f">{L.contractType}</label><select className="input" value={siteContractType} onChange={e => setSiteContractType(e.target.value as typeof siteContractType)}>
+              <option value="total">{L.contractTotalType}</option><option value="daily">{L.contractDailyType}</option></select>
+            {siteContractType === 'total'
+              ? <><label className="f">{L.contractAmount}</label><input className="input num" inputMode="numeric" value={siteAmount} onChange={e => setSiteAmount(e.target.value)} /></>
+              : <><label className="f">{L.ownerDailyRate}</label><input className="input num" inputMode="numeric" value={siteDailyRate} onChange={e => setSiteDailyRate(e.target.value)} /></>}
             <label className="f">{L.status}</label><select className="input" value={siteStatus} onChange={e => setSiteStatus(e.target.value as typeof siteStatus)}>
               <option value="active">{L.active}</option><option value="completed">{L.completed}</option></select>
             <label className="f">{L.startDate}</label><input className="input num" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
@@ -1952,9 +1963,9 @@ function People(c: Ctx) {
               <label className="f">{L.workDesc}</label><input className="input" value={contractDesc} onChange={e => setContractDesc(e.target.value)} /></>}
           </>}
           <div className="row wrap mt">
-            <button className="btn btn-primary" disabled={!name || (show === 'site' && !siteOwner) || (show === 'worker' && !(workerSite || c.siteId))} onClick={() => {
+            <button className="btn btn-primary" disabled={!name.trim() || (show === 'worker' && !(workerSite || c.siteId))} onClick={() => {
               if (show === 'owner') update(s => s.owners.push({ id: uid(), name, phone, address, notes, lang: msgLang }), 'add-owner', name);
-              else if (show === 'site') { const id = uid(); update(s => s.projects.push({ id, name, ownerId: siteOwner, contractAmount: num(siteAmount), startDate, status: siteStatus, notes }), 'add-site', name); c.setSiteId(id); }
+              else if (show === 'site') { const id = uid(); update(s => { let oid = siteOwner; if (!oid) { oid = uid(); s.owners.push({ id: oid, name: name.trim(), phone: '', address: '', notes: '', lang: 'roman' }); } s.projects.push({ id, name: name.trim(), ownerId: oid, contractAmount: siteContractType === 'total' ? num(siteAmount) : 0, contractType: siteContractType, ownerDailyRate: siteContractType === 'daily' ? num(siteDailyRate) : undefined, startDate, status: siteStatus, notes }); }, 'add-site', name); c.setSiteId(id); }
               else update(s => {
                 const id = uid();
                 s.workers.push({ id, name, phone, type: wType, projectId: workerSite || c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang });
@@ -1963,6 +1974,7 @@ function People(c: Ctx) {
               reset(); c.success('✓ ' + L.save);
             }}>✓ {L.save}</button>
             <button className="btn" onClick={reset}>{L.cancel}</button>
+            {!name.trim() && <span className="chip chip-red">{L.nameRequired}</span>}
           </div>
         </div>
       )}

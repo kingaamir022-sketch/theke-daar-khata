@@ -647,7 +647,10 @@ export function retentionFor(state: AppState, project: Project) {
 
 export function projectTotals(state: AppState, project: Project) {
   const variations = sum(state.variations.filter(v => v.projectId === project.id && !v.voided).map(v => v.amount));
-  const contractTotal = project.contractAmount + variations;
+  const isDaily = project.contractType === 'daily';
+  const ownerDihaadi = isDaily ? sum(state.attendance.filter(a => a.projectId === project.id && !a.voided).map(a => dihaadiOf(a, state.settings.payRules))) : 0;
+  const ownerEarned = isDaily ? roundRs(ownerDihaadi * (project.ownerDailyRate ?? 0)) : project.contractAmount;
+  const contractTotal = ownerEarned + variations;
   const received = sum(state.ownerPayments.filter(p => p.projectId === project.id && !p.voided).map(p => p.amount));
   const remaining = contractTotal - received;
   const labor = sum(state.attendance.filter(a => a.projectId === project.id && !a.voided).map(a => a.amount))
@@ -657,7 +660,7 @@ export function projectTotals(state: AppState, project: Project) {
   const profit = received - labor - material;
   const profitOnContract = contractTotal - labor - material;
   const retention = retentionFor(state, project);
-  return { variations, contractTotal, received, remaining, labor, material, profit, profitOnContract, retention };
+  return { variations, contractTotal, received, remaining, labor, material, profit, profitOnContract, retention, isDaily, ownerDihaadi, ownerEarned, ownerDailyRate: project.ownerDailyRate ?? 0 };
 }
 
 /** Budget vs actual (BOQ): quotation/budget vs live actuals; alert at 90% of budget. */

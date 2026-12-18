@@ -63,6 +63,7 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
     const members = state.workers.filter(w => w.projectId === pr.id);
     const rows: (string | number)[][] = [
       [`${pr.name} — ${ownerName(pr.ownerId)}`, today()],
+      ['ٹھیکے کی قسم (Contract type)', pr.contractType === 'daily' ? `دیہاڑی پر — فی دیہاڑی ${pr.ownerDailyRate ?? 0} Rs, کمائی ہوئی دیہاڑیاں ${t.ownerDihaadi}` : 'کل رقم پر'],
       ['ٹھیکہ (Contract Rs)', t.contractTotal],
       ['مالک سے ملا ہوا (Received from owner Rs)', t.received],
       ['بقایا لینا ہے (Remaining to receive Rs)', t.remaining],

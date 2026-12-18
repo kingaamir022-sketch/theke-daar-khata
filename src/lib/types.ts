@@ -11,6 +11,8 @@ export interface Project {
   id: string; name: string; ownerId: string; contractAmount: number; startDate: string; status: 'active' | 'completed'; notes: string;
   /** Retention withheld from owner progress payments, % (0 = OFF, default). Released on completion. */
   retentionPct?: number; retentionReleased?: number;
+  /** Contract qism: 'total' kul raqam (default/purana), 'daily' malik se roz dihaadi rate par. */
+  contractType?: 'total' | 'daily'; ownerDailyRate?: number;
   /** BOQ budgets per site (0 = no budget set). */
   budgetLabor?: number; budgetMaterial?: number; budgetOther?: number;
 }

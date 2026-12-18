@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { ageingReport, defaultBatchRows, ensureSiteLinks, laborTotals, moveWorkerToSite, resolveSiteId, siteMembers, siteSummary, workerLedger } from '../src/lib/logic';
+import { ageingReport, defaultBatchRows, ensureSiteLinks, laborTotals, moveWorkerToSite, projectTotals, resolveSiteId, siteMembers, siteSummary, workerLedger } from '../src/lib/logic';
 import { buildExcelSheets } from '../src/lib/excel';
 import { monthlyReport } from '../src/lib/phase23';
 import { emptyState, normalizeState } from '../src/lib/store';
@@ -140,5 +140,23 @@ describe('Site-wise fix v1.7.4 — user shikayat: set nahi hua', () => {
     expect(defaultBatchRows(s, '2026-12-13', 'p2')).toEqual([]);
     expect(moveWorkerToSite(s, 'w2', 'p1')).toBe(0); // wahi site, kuch nahi
     expect(moveWorkerToSite(s, 'w2', 'ghalat')).toBe(0);
+  });
+});
+
+describe('Contract qismein v1.7.5 — kul raqam / dihaadi par, malik paisay hisaab', () => {
+  it('dihaadi par: kamai dihaadiyan x malik rate, mila/baqaya lena saaf', () => {
+    const s = twoSites();
+    s.projects[0].contractType = 'daily'; s.projects[0].ownerDailyRate = 2000; s.projects[0].contractAmount = 0;
+    // p1 haazri: full + half = 1.5 dihaadi x 2000 = 3000; malik se mila twoSites mein dekho
+    const t = projectTotals(s, s.projects[0]);
+    expect(t.isDaily).toBe(true); expect(t.ownerDihaadi).toBe(1.5); expect(t.contractTotal).toBe(3000);
+    expect(t.remaining).toBe(3000 - t.received);
+    s.ownerPayments.push({ id: 'opx', projectId: 'p1', ownerId: 'o1', date: '2026-12-12', amount: 1000, method: 'Cash', note: '', voided: false });
+    const t2 = projectTotals(s, s.projects[0]);
+    expect(t2.received).toBe(t.received + 1000); expect(t2.remaining).toBe(t.remaining - 1000);
+  });
+  it('kul raqam purana hisaab waisa hi (contractType na ho)', () => {
+    const s = twoSites(); const t = projectTotals(s, s.projects[1]);
+    expect(t.isDaily).toBe(false); expect(t.contractTotal).toBe(500000);
   });
 });

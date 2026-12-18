@@ -401,7 +401,7 @@ describe('world-best formulas (Top 10)', () => {
   });
   it('ageing: oldest unpaid date → buckets 0–7 / 8–30 / 31–60 / 60+', () => {
     const s = demoState(); // demo attendance is the last 5 days (Dec 2026), so check 10 days later
-    const rows = ageingReport(s, '2026-12-20');
+    const later = new Date(Date.now() + 15*864e5).toISOString().slice(0,10); const rows = ageingReport(s, later);
     const mistri = rows.find(r => r.name.includes('Rashid'))!;
     expect(mistri.balance).toBe(2500);
     expect(mistri.ageDays).toBeGreaterThan(7);
