@@ -160,3 +160,35 @@ describe('Contract qismein v1.7.5 — kul raqam / dihaadi par, malik paisay hisa
     expect(t.isDaily).toBe(false); expect(t.contractTotal).toBe(500000);
   });
 });
+
+describe('Malik se mile paisay (v1.7.7) — add, void, restore, Excel', () => {
+  it('kul raqam: paisay add hon to mila barhta, baqaya lena ghatta; void par wapas, restore par phir', () => {
+    const s = twoSites();
+    s.ownerPayments.unshift({ id: 'op3', projectId: 'p1', ownerId: 'o1', date: '2026-12-18', amount: 50000, method: 'Easypaisa', note: 'doosri qist', voided: false });
+    let t = projectTotals(s, s.projects[0]);
+    expect(t.received).toBe(350000); expect(t.remaining).toBe(650000);
+    s.ownerPayments.find(x => x.id === 'op3')!.voided = true;
+    t = projectTotals(s, s.projects[0]);
+    expect(t.received).toBe(300000); expect(t.remaining).toBe(700000);
+    s.ownerPayments.find(x => x.id === 'op3')!.voided = false;
+    expect(projectTotals(s, s.projects[0]).received).toBe(350000);
+    // doosra makan bilkul alag
+    expect(projectTotals(s, s.projects[1]).received).toBe(100000);
+  });
+  it('dihaadi par: mila/baqaya dihaadiyon ke hisaab se', () => {
+    const s = twoSites();
+    s.projects[0].contractType = 'daily'; s.projects[0].ownerDailyRate = 2000; s.projects[0].contractAmount = 0;
+    s.ownerPayments = [{ id: 'op9', projectId: 'p1', ownerId: 'o1', date: '2026-12-18', amount: 1000, method: 'JazzCash', note: '', voided: false }];
+    const t = projectTotals(s, s.projects[0]); // 1.5 dihaadi x 2000 = 3000
+    expect(t.received).toBe(1000); expect(t.remaining).toBe(2000);
+  });
+  it('Excel sheet mein malik se mile paisay history ke saath', () => {
+    const s = twoSites();
+    s.ownerPayments.unshift({ id: 'op3', projectId: 'p1', ownerId: 'o1', date: '2026-12-18', amount: 50000, method: 'Easypaisa', note: 'doosri qist', voided: false });
+    const sheet = buildExcelSheets(s).find(x => x.name.includes('Ahmed'))!;
+    const flat = sheet.rows.map(r => r.join('|')).join('\n');
+    expect(flat).toContain('مالک سے ملے پیسے');
+    expect(flat).toContain('Easypaisa'); expect(flat).toContain('50000');
+    expect(flat).not.toContain('Fatima Malik');
+  });
+});

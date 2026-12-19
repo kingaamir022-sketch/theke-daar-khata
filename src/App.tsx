@@ -777,19 +777,96 @@ function SiteChips({ state, siteId, setSiteId }: Ctx) {
   );
 }
 
+
+/** Malik se mile paisay — v1.7.7 (user: option nazar nahi aa raha tha).
+ *  Dashboard makan card + Paisa screen dono par bara saaf button, form
+ *  (raqam/tareekh/tareeqa/note), mila/baqaya foran, history void+restore.
+ *  Dono contract qismon mein projectTotals se hisaab banta hai. */
+function MalikPaisayPanel({ c, project, defaultOpen = false }: { c: Ctx; project: AppState['projects'][0]; defaultOpen?: boolean }) {
+  const { state, L, update } = c;
+  const [open, setOpen] = useState(defaultOpen);
+  const [amt, setAmt] = useState(''); const [method, setMethod] = useState('Cash');
+  const [date, setDate] = useState(today()); const [note, setNote] = useState('');
+  const photoRef = useRef<string>('');
+  const owner = state.owners.find(o => o.id === project.ownerId);
+  const tot = projectTotals(state, project);
+  const rows = state.ownerPayments.filter(x => x.projectId === project.id)
+    .slice().sort((a, b) => b.date.localeCompare(a.date));
+  const save = () => {
+    if (!num(amt)) { c.showToast(L.amountRequired); return; }
+    const amount = num(amt);
+    update(st => st.ownerPayments.unshift({ id: uid(), projectId: project.id, ownerId: project.ownerId, date, amount, method, note, voided: false, photo: photoRef.current || undefined }),
+      'owner-payment', `${owner?.name ?? project.name} — ${fmtRs(amount)} (${method})`);
+    photoRef.current = ''; setAmt(''); setNote('');
+    c.success('✓ ' + L.malikPaisaySaved + ' — ' + fmtRs(amount));
+  };
+  const setVoid = (id: string, v: boolean, label: string) => {
+    update(st => { st.ownerPayments.find(x => x.id === id)!.voided = v; }, v ? 'void' : 'void-undo', label);
+    c.showToast('✓ ' + (v ? L.void : L.restoreItem),
+      () => update(st => { st.ownerPayments.find(x => x.id === id)!.voided = !v; }, v ? 'void-undo' : 'void', label));
+  };
+  return (
+    <div className="malik-paisay">
+      <button type="button" className="btn btn-primary malik-paisay-btn" disabled={c.role === 'viewer'}
+        onClick={() => { c.setSiteId(project.id); setOpen(!open); }}>
+        <Icon name="arrowDown" size={24} />{L.gotMoney}{owner ? ` — ${owner.name}` : ''}
+      </button>
+      {open && (
+        <div className="malik-paisay-form">
+          <p className="small muted">{L.malikPaisayHint} · {project.name}</p>
+          <div className="pay-grid">
+            <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(tot.received)}</div></div>
+            <div className="pay-box pay-box-baqaya"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(tot.remaining)}</div></div>
+          </div>
+          <div className="grid2">
+            <div><label className="f">{L.amount} (Rs)</label><input className="input num" inputMode="numeric" value={amt} onChange={e => setAmt(e.target.value)} placeholder="50000" /></div>
+            <div><label className="f">{L.method}</label><select className="input" value={method} onChange={e => setMethod(e.target.value)}>
+              {['Cash', 'Bank', 'Easypaisa', 'JazzCash'].map(m => <option key={m}>{m}</option>)}</select></div>
+            <div><label className="f">{L.date}</label><input className="input num" type="date" value={date} onChange={e => setDate(e.target.value)} /></div>
+            <div><label className="f">{L.note}</label><input className="input" value={note} onChange={e => setNote(e.target.value)} /></div>
+            <div><label className="f">{L.photo}</label><input className="input" type="file" accept="image/*" onChange={e => {
+              const f = e.target.files?.[0]; if (!f) return; const r = new FileReader();
+              r.onload = () => { photoRef.current = String(r.result); c.showToast('✓'); }; r.readAsDataURL(f);
+            }} /></div>
+          </div>
+          {!num(amt) && <p className="small muted mt">{L.amountRequired}</p>}
+          <button type="button" className="btn btn-primary mt malik-paisay-save" disabled={c.role === 'viewer'} onClick={save}>✓ {L.save} — {L.gotMoney}</button>
+          <h4 className="sab-group">{L.malikPaisayHistory} ({rows.filter(r => !r.voided).length})</h4>
+          {rows.map(r => (
+            <div key={r.id} className={'row wrap ' + (r.voided ? 'voided' : '')}>
+              <span className="grow"><span className="num">{r.date} · {weekdayName(r.date, state.settings.lang)}</span> · {r.method}{r.note ? ' · ' + r.note : ''}</span>
+              <b className="num pos">{fmtRs(r.amount)}</b>
+              {r.voided
+                ? <><span className="chip chip-red">{L.void}</span>
+                    <button type="button" className="btn btn-sm" disabled={c.role !== 'owner'}
+                      onClick={() => setVoid(r.id, false, `${owner?.name ?? ''} ${fmtRs(r.amount)}`)}>{L.restoreItem}</button></>
+                : <button type="button" className="btn btn-sm" disabled={c.role !== 'owner'}
+                    onClick={() => setVoid(r.id, true, `${owner?.name ?? ''} ${fmtRs(r.amount)}`)}>{L.voidIt}</button>}
+            </div>
+          ))}
+          {!rows.length && <p className="muted small">{L.empty}</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function SiteSwitcher(c: Ctx) {
   const { state, L } = c;
   return (
     <section className="card mb site-switcher">
       <h3><Icon name="home" />{L.chooseSite}</h3>
       {state.projects.map(pr => { const ss = siteSummary(state, pr); const active = c.site?.id === pr.id; return (
-        <button key={pr.id} type="button" className={'site-card' + (active ? ' active' : '')} onClick={() => c.setSiteId(pr.id)}>
+        <div key={pr.id} className={'site-card' + (active ? ' active' : '')}>
+          <button type="button" className="site-card-main" onClick={() => c.setSiteId(pr.id)}>
           <span className="row wrap"><b className="grow">{active ? '✓ ' : ''}{pr.name}</b>
             <span className="chip">{ss.owner?.name ?? ''}</span>
             <span className="chip chip-blue">{ss.memberCount} {L.worker}</span>
             <span className="chip">{pr.contractType === 'daily' ? `${L.contractDailyType} ${fmtRs(pr.ownerDailyRate ?? 0)}` : `${L.contractTotalType} ${fmtRs(pr.contractAmount)}`}</span></span>
           <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{fmtRs(ss.remaining)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b></span>
-        </button>); })}
+          </button>
+          <MalikPaisayPanel c={c} project={pr} />
+        </div>); })}
       {!state.projects.length && <p className="muted">{L.addSiteFirst}</p>}
       {c.site && <p className="small mt"><span className="chip chip-green">✓ {c.site.name} — {L.thisSiteOnly}</span></p>}
       <button className="btn btn-accent mt" disabled={c.role === 'viewer'}
@@ -1529,8 +1606,6 @@ function NaapForm(c: Ctx) {
 
 function Money(c: Ctx) {
   const { state, L, update, site } = c;
-  const [ownerAmt, setOwnerAmt] = useState(''); const [ownerMethod, setOwnerMethod] = useState('Cash');
-  const [ownerDate, setOwnerDate] = useState(today()); const [ownerNote, setOwnerNote] = useState('');
   const [wpWorker, setWpWorker] = useState(''); const [wpAmt, setWpAmt] = useState('');
   const [wpType, setWpType] = useState<'advance' | 'weekly' | 'final' | 'payment'>('weekly');
   const [wpDate, setWpDate] = useState(today()); const [wpNote, setWpNote] = useState('');
@@ -1581,30 +1656,7 @@ function Money(c: Ctx) {
         )}
       </div>
 
-      <div className="card mb"><h3><Icon name="arrowDown" />{L.gotMoney} — {owner?.name}</h3>
-        <div className="grid2">
-          <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={ownerAmt} onChange={e => setOwnerAmt(e.target.value)} /></div>
-          <div><label className="f">{L.method}</label><select className="input" value={ownerMethod} onChange={e => setOwnerMethod(e.target.value)}>
-            {['Cash', 'Bank', 'Easypaisa', 'JazzCash'].map(m => <option key={m}>{m}</option>)}</select></div>
-          <div><label className="f">{L.date}</label><input className="input num" type="date" value={ownerDate} onChange={e => setOwnerDate(e.target.value)} /></div>
-          <div><label className="f">{L.note}</label><input className="input" value={ownerNote} onChange={e => setOwnerNote(e.target.value)} /></div>
-          <div><label className="f">{L.photo}</label><input className="input" type="file" accept="image/*" onChange={e => readPhoto(e.target.files?.[0])} /></div>
-        </div>
-        <button className="btn btn-primary mt" disabled={!num(ownerAmt)} onClick={() => {
-          update(s => s.ownerPayments.unshift({ id: uid(), projectId: site.id, ownerId: site.ownerId, date: ownerDate, amount: num(ownerAmt), method: ownerMethod, note: ownerNote, voided: false, photo: photoRef.current || undefined }),
-            'owner-payment', `${owner?.name} — ${fmtRs(num(ownerAmt))} (${ownerMethod})`);
-          photoRef.current = ''; setOwnerAmt(''); setOwnerNote(''); c.success('✓ ' + L.save);
-        }}>✓ {L.save}</button>
-        <div className="mt">
-          {state.ownerPayments.filter(p => p.projectId === site.id).map(p => (
-            <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}>
-              <span className="grow num">{p.date} · {weekdayName(p.date, state.settings.lang)} · {p.method} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
-              {p.voided ? <span className="chip chip-red">{L.void}</span> :
-                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('ownerPayments', p.id, `${owner?.name} ${fmtRs(p.amount)}`)}>{L.voidIt}</button>}
-            </div>
-          ))}
-        </div>
-      </div>
+      <div className="card mb malik-paisay-card"><MalikPaisayPanel c={c} project={site} defaultOpen /></div>
 
       <div className="card mb"><h3><Icon name="arrowUp" />{L.gaveMoney}</h3>
         <label className="f">{L.worker} / {L.supplier}</label>

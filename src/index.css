@@ -1098,3 +1098,11 @@ td.num{font-size:14px}
 [data-theme="dark"] .site-card.active{border-color:#2DD4BF}
 .person-pay .pay-amt{font-size:clamp(13px,4.1vw,17px);letter-spacing:-.04em}
 .pay-box .pay-amt{overflow-wrap:anywhere}
+
+/* v1.7.7 malik se paisay — bara saaf button har makan card + Paisa screen */
+.site-card-main{display:block;width:100%;text-align:start;background:none;border:0;padding:0;color:inherit;font:inherit;cursor:pointer}
+.malik-paisay{margin-top:10px}
+.malik-paisay-btn{width:100%;min-height:56px;font-size:18px;font-weight:800;border-radius:16px;justify-content:center}
+.malik-paisay-form{margin-top:12px;border-top:1px dashed var(--border,#d7e3dd);padding-top:12px;text-align:start}
+.malik-paisay-save{width:100%;min-height:54px;font-size:17px;font-weight:800;justify-content:center}
+.malik-paisay-card{border:2px solid var(--primary,#0F766E)}
