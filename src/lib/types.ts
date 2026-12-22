@@ -24,6 +24,9 @@ export interface Worker {
   archived?: boolean; archivedAt?: string;
   /** User confirm: ek naam ke do asal bande, alag rakho — duplicate merge nahi chhedega. */
   duplicateOk?: boolean;
+  /** Ek hi banda, kai sites (v1.8.3): har site mein alag record/khata/rate,
+   *  lekin personId ek hi — pehchan ek, data har site ka alag, mix kabhi nahi. */
+  personId?: string;
 }
 export interface RateHistory { id: string; workerId: string; rate: number; effectiveFrom: string }
 export interface Attendance {

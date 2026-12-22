@@ -1,5 +1,5 @@
 import type { AppOwner, AppState, ApprovalItem, ApprovalRequest, Attendance, AttStatus, MsgLang, Project, RateHistory, Role, TemplateKey, Worker } from './types';
-import { DEFAULT_APP_OWNER, pkDateOf, uid } from './types';
+import { DEFAULT_APP_OWNER, pkDateOf, today, uid } from './types';
 
 
 /* ---------- App Owner account (naam + Gmail, role Owner) ---------- */
@@ -129,7 +129,10 @@ export function duplicateWorkerGroups(state: AppState) {
     if (w.archived || w.duplicateOk) continue;
     const key = duplicateKey(w.name, w.phone);
     if (!key) continue;
-    byKey.set(key, [...(byKey.get(key) ?? []), w]);
+    // Ek hi banda do sites mein ho sakta hai (v1.8.3) — duplicate sirf
+    // EK HI site ke andar hai, doosri site wala record us ka apna khata hai.
+    const siteKey = w.projectId + '|' + key;
+    byKey.set(siteKey, [...(byKey.get(siteKey) ?? []), w]);
   }
   const groups = [...byKey.values()].filter(g => g.length > 1);
   // Mobile khali ho to bhi (v1.8.1, user video: Muhammad Azam do dafa,
@@ -155,7 +158,10 @@ export function duplicateWorkerGroups(state: AppState) {
 /** Add karte waqt duplicate warning: name+mobile, ya mobile khali ho
  *  to ek hi site mein ek hi naam+kaam+rate wala maujooda banda. */
 export function findLikelyDuplicate(state: AppState, args: { name: string; phone: string; projectId: string; type: string; rate: number }) {
-  const byPhone = findDuplicateWorker(state, args.name, args.phone);
+  // Sirf ISI site ka duplicate roka jata hai — doosri site mein wohi
+  // banda hona duplicate nahi, woh is site mein bhi add ho sakta hai.
+  const key = duplicateKey(args.name, args.phone);
+  const byPhone = key ? state.workers.find(w => !w.archived && w.projectId === args.projectId && duplicateKey(w.name, w.phone) === key) : undefined;
   if (byPhone) return byPhone;
   return state.workers.find(w => !w.archived && !w.duplicateOk
     && w.projectId === args.projectId
@@ -242,6 +248,73 @@ export function mergeAllDuplicateWorkers(state: AppState): number {
     for (const dup of dups) { mergeDuplicateWorker(state, keep.id, dup.id); merged++; }
   }
   return merged;
+}
+
+/** Ek hi banda, kai sites (v1.8.3, user order): pehli site wala worker
+ *  doosri site mein bhi add ho sakay, lekin har site ka data (haazri,
+ *  dihaadiyan, kamai, diya, baqaya, rate, payments) usi site mein rahe,
+ *  aapas mein bilkul mix na ho. Tareeqa: har site mein us ka alag
+ *  record/khata, sab par ek hi personId — pehchan ek, khate alag. */
+export const personIdOf = (w: Worker) => w.personId || w.id;
+/** Purane data ko personId do; naam+mobile ek ho aur sites alag hon to
+ *  woh ek hi banda hai — personId ek kar do. Hisaab ek rupiya nahi badalta. */
+export function ensurePersonLinks(state: AppState): void {
+  for (const w of state.workers) if (!w.personId) w.personId = w.id;
+  const byKey = new Map<string, Worker>();
+  for (const w of state.workers) {
+    if (w.archived || w.duplicateOk) continue;
+    const key = duplicateKey(w.name, w.phone);
+    if (!key) continue;
+    const first = byKey.get(key);
+    if (!first) { byKey.set(key, w); continue; }
+    if (first.projectId !== w.projectId && personIdOf(first) !== personIdOf(w)) {
+      const pid = personIdOf(first);
+      for (const x of state.workers) if (personIdOf(x) === personIdOf(w)) x.personId = pid;
+    }
+  }
+}
+/** Is site mein add karne ke liye doosri sites ke maujooda worker
+ *  (jo banda pehle se is site mein hai woh nahi, malik-record nahi). */
+export function existingWorkersForSite(state: AppState, projectId: string): Worker[] {
+  const here = new Set(activeWorkers(state).filter(w => w.projectId === projectId).map(personIdOf));
+  const seen = new Set<string>(); const out: Worker[] = [];
+  for (const w of activeWorkers(state)) {
+    if (w.projectId === projectId || here.has(personIdOf(w)) || seen.has(personIdOf(w))) continue;
+    if (isMalikWorker(state, w)) continue;
+    seen.add(personIdOf(w)); out.push(w);
+  }
+  return out;
+}
+/** Maujooda bande ko ek aur site mein add karo — naya khata, apna rate,
+ *  pehchan wohi. Pehle se is site mein ho to kuch nahi hota (undefined). */
+export function addWorkerToSite(state: AppState, sourceId: string, projectId: string,
+  opts?: { rate?: number; type?: Worker['type']; kind?: Worker['kind']; contractTotal?: number; contractDesc?: string; newId?: string }): Worker | undefined {
+  const src = state.workers.find(w => w.id === sourceId && !w.archived);
+  if (!src || src.projectId === projectId) return undefined;
+  const pid = personIdOf(src);
+  if (activeWorkers(state).some(w => w.projectId === projectId && personIdOf(w) === pid)) return undefined;
+  const type = opts?.type ?? src.type;
+  const kind = type === 'supplier' ? 'daily' : (opts?.kind ?? src.kind);
+  const rate = opts?.rate ?? src.dailyRate;
+  const w: Worker = {
+    id: opts?.newId ?? uid(), personId: pid, name: src.name, phone: src.phone,
+    type, projectId, kind, dailyRate: rate,
+    contractTotal: kind === 'contract' ? (opts?.contractTotal ?? src.contractTotal) : undefined,
+    contractDesc: kind === 'contract' ? (opts?.contractDesc ?? src.contractDesc) : undefined,
+    cnic: src.cnic, lang: src.lang,
+  };
+  state.workers.push(w);
+  if (kind === 'daily' && type !== 'supplier')
+    state.rateHistory.push({ id: uid(), workerId: w.id, rate, effectiveFrom: today() });
+  return w;
+}
+/** Yeh banda kin aur sites mein bhi hai (naam ki list, khuli site ke ilawa). */
+export function otherSiteNames(state: AppState, w: Worker): string[] {
+  const pid = personIdOf(w);
+  return activeWorkers(state)
+    .filter(x => personIdOf(x) === pid && x.projectId !== w.projectId)
+    .map(x => state.projects.find(p => p.id === x.projectId)?.name ?? '')
+    .filter(Boolean);
 }
 
 /** Soft-removed people (Banda Hatayein) are hidden from active lists; history/balances stay. */

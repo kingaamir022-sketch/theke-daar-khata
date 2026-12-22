@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, findLikelyDuplicate, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, findLikelyDuplicate, existingWorkersForSite, addWorkerToSite, otherSiteNames, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
 import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, watchCloudDoc, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
@@ -2162,6 +2162,17 @@ function People(c: Ctx) {
   const [name, setName] = useState(''); const [phone, setPhone] = useState('');
   const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
   const [dupSeparateOk, setDupSeparateOk] = useState(false);
+  const [existingId, setExistingId] = useState('');
+  const targetSite = workerSite || c.siteId;
+  const existingOptions = show === 'worker' && targetSite ? existingWorkersForSite(state, targetSite) : [];
+  const otherSiteMatch = show === 'worker' && !existingId && name.trim() && phone.trim()
+    ? existingOptions.find(w => findDuplicateWorker(state, name, phone)?.id === w.id)
+    : undefined;
+  const pickExisting = (id: string) => {
+    setExistingId(id);
+    const w = state.workers.find(x => x.id === id);
+    if (w) { setName(w.name); setPhone(w.phone); setWType(w.type); setRate(String(w.dailyRate)); setKind(w.kind); setMsgLang(w.lang); setCnic(w.cnic ?? ''); }
+  };
   const dupWorker = show === 'worker' && name.trim() ? findLikelyDuplicate(state, { name, phone, projectId: workerSite || c.siteId, type: wType, rate: num(rate) }) : undefined;
   const malikDup = show === 'worker' && name.trim() && (workerSite || c.siteId) ? malikNameMatch(state, workerSite || c.siteId, name, phone) : undefined;
   const dupGroups = duplicateWorkerGroups(state);
@@ -2172,7 +2183,7 @@ function People(c: Ctx) {
   const [siteContractType, setSiteContractType] = useState<'total'|'daily'>('total'); const [siteDailyRate, setSiteDailyRate] = useState('');
   const [siteStatus, setSiteStatus] = useState<'active' | 'completed'>('active');
   const [cnic, setCnic] = useState(''); const [startDate, setStartDate] = useState(today()); const [notes, setNotes] = useState('');
-  const reset = () => { setName(''); setPhone(''); setAddress(''); setCnic(''); setNotes(''); setWorkerSite(''); setDupSeparateOk(false); setShow(''); };
+  const reset = () => { setName(''); setPhone(''); setAddress(''); setCnic(''); setNotes(''); setWorkerSite(''); setDupSeparateOk(false); setExistingId(''); setShow(''); };
 
   if (c.ledgerPerson) return <Ledger {...c} personId={c.ledgerPerson} back={() => c.setLedgerPerson('')} />;
   return (
@@ -2205,6 +2216,14 @@ function People(c: Ctx) {
             <label className="f">{L.startDate}</label><input className="input num" type="date" value={startDate} onChange={e => setStartDate(e.target.value)} />
             <label className="f">{L.note}</label><input className="input" value={notes} onChange={e => setNotes(e.target.value)} /></>}
           {show === 'worker' && <>
+            {existingOptions.length > 0 && <><label className="f">{L.existingWorkerPick}</label>
+              <select className="input" value={existingId} onChange={e => pickExisting(e.target.value)}>
+                <option value="">{L.newWorkerHere}</option>
+                {existingOptions.map(w => <option key={w.id} value={w.id}>{w.name} — {state.projects.find(pr => pr.id === w.projectId)?.name} · {L[w.type]}{w.type !== 'supplier' ? ` · ${fmtRs(w.dailyRate)}` : ''}</option>)}
+              </select>
+              {existingId && <p className="small muted">{L.existingWorkerHint}</p>}</>}
+            {otherSiteMatch && !dupWorker && <p><span className="chip chip-blue">{L.otherSiteWorker}: {otherSiteMatch.name} — {state.projects.find(pr => pr.id === otherSiteMatch.projectId)?.name}</span>{' '}
+              <button type="button" className="btn btn-sm" onClick={() => pickExisting(otherSiteMatch.id)}>+ {L.add}</button></p>}
             <label className="f">{L.type}</label><select className="input" value={wType} onChange={e => setWType(e.target.value as WorkerType)}>
               <option value="mistri">{L.mistri}</option><option value="mazdoor">{L.mazdoor}</option>
               <option value="helper">{L.helper}</option><option value="supplier">{L.supplier}</option></select>
@@ -2229,9 +2248,12 @@ function People(c: Ctx) {
             <button className="btn btn-primary" disabled={!name.trim() || (show === 'worker' && (!(workerSite || c.siteId) || (!!dupWorker && !dupSeparateOk) || !!malikDup))} onClick={() => {
               if (show === 'owner') update(s => s.owners.push({ id: uid(), name, phone, address, notes, lang: msgLang }), 'add-owner', name);
               else if (show === 'site') { const id = uid(); update(s => { let oid = siteOwner; if (!oid) { oid = uid(); s.owners.push({ id: oid, name: name.trim(), phone: '', address: '', notes: '', lang: 'roman' }); } s.projects.push({ id, name: name.trim(), ownerId: oid, contractAmount: siteContractType === 'total' ? num(siteAmount) : 0, contractType: siteContractType, ownerDailyRate: siteContractType === 'daily' ? num(siteDailyRate) : undefined, startDate, status: siteStatus, notes }); }, 'add-site', name); c.setSiteId(id); }
+              else if (existingId) update(s => {
+                addWorkerToSite(s, existingId, workerSite || c.siteId, { rate: num(rate), type: wType, kind, contractTotal: num(contractTotal), contractDesc });
+              }, 'add-worker-other-site', `${name} (${wType})`);
               else update(s => {
                 const id = uid();
-                s.workers.push({ id, name, phone, type: wType, projectId: workerSite || c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang, duplicateOk: dupSeparateOk || undefined });
+                s.workers.push({ id, personId: id, name, phone, type: wType, projectId: workerSite || c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang, duplicateOk: dupSeparateOk || undefined });
                 if (dupSeparateOk && dupWorker) { const ex = s.workers.find(x => x.id === dupWorker.id); if (ex) ex.duplicateOk = true; }
                 if (kind === 'daily' && wType !== 'supplier') s.rateHistory.push({ id: uid(), workerId: id, rate: num(rate), effectiveFrom: today() });
               }, 'add-worker', `${name} (${wType})`);
@@ -2270,6 +2292,7 @@ function People(c: Ctx) {
           <div className="grow person-main"><b className="person-name" title={w.name}>{w.name}</b> <span className="chip">{L[w.type]}</span>
             {w.kind === 'contract' && <span className="chip chip-blue">{L.contractWorker}</span>}
             {isMalikWorker(state, w) && <span className="chip chip-red">⚠ {L.malikNotWorker}</span>}
+            {otherSiteNames(state, w).length > 0 && <span className="chip chip-blue">{L.alsoInSite}: {otherSiteNames(state, w).join(', ')}</span>}
             {!w.phone && <span className="chip chip-amber"><Icon name="alert" size={15} />{L.noNumber}</span>}
             <div className="small muted person-sub">{w.kind === 'contract' ? `${L.agreedTotal}: ${fmtRs(w.contractTotal ?? 0)}` : w.type !== 'supplier' ? `${L.dailyRate}: ${fmtRs(w.dailyRate)}` : ''} · {state.projects.find(p => p.id === w.projectId)?.name}</div>
             <div className="person-pay">
