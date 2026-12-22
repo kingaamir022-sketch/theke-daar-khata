@@ -88,6 +88,10 @@ export default function App() {
   const syncingRef = useRef(false);
   const conflictRef = useRef(false);
   const pushTimer = useRef<number>(0);
+  // Pull-to-refresh ka touch point. Yeh hook hamesha upar rahega —
+  // PIN/login screen ke baad wala hook React ko crash kar deta tha
+  // ("Rendered more hooks") aur PIN ke baad white screen aati thi.
+  const pullRef = useRef<number | null>(null);
   useEffect(() => { stateRef.current = state; }, [state]);
 
   // Update notification (user rule 2026-12-16, mukammal set v1.6.1):
@@ -392,7 +396,6 @@ export default function App() {
       showToast('✓ ' + L.refreshed);
     } finally { setRefreshing(false); }
   };
-  const pullRef = useRef<number | null>(null);
   const ctx = { state, update, L, site, siteId: effectiveSiteId, setSiteId, siteOpened, openSite: (id: string) => { setSiteId(id); setSiteOpened(true); setLedgerPerson(''); setTab('home'); }, goSites: () => { setSiteOpened(false); setLedgerPerson(''); setTab('sites'); }, peopleForm, setPeopleForm, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, doRefresh, refreshing, lastRefresh, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
 
   return (
