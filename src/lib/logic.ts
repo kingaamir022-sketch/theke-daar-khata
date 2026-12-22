@@ -126,12 +126,78 @@ export function findDuplicateWorker(state: AppState, name: string, phone: string
 export function duplicateWorkerGroups(state: AppState) {
   const byKey = new Map<string, Worker[]>();
   for (const w of state.workers) {
-    if (w.archived) continue;
+    if (w.archived || w.duplicateOk) continue;
     const key = duplicateKey(w.name, w.phone);
     if (!key) continue;
     byKey.set(key, [...(byKey.get(key) ?? []), w]);
   }
-  return [...byKey.values()].filter(g => g.length > 1);
+  const groups = [...byKey.values()].filter(g => g.length > 1);
+  // Mobile khali ho to bhi (v1.8.1, user video: Muhammad Azam do dafa,
+  // bilkul wohi numbers): ek hi site mein ek hi naam + wohi kaam
+  // (mistri/mazdoor) + wohi rate, aur mobile ya to khali ya wohi —
+  // yeh duplicate hai. Ek naam ke do asal bande user confirm karke
+  // alag rakh sakta hai (duplicateOk), phir merge nahi hoga.
+  const inGroup = new Set(groups.flatMap(g => g.map(w => w.id)));
+  const bySiteName = new Map<string, Worker[]>();
+  for (const w of state.workers) {
+    if (w.archived || w.duplicateOk || inGroup.has(w.id)) continue;
+    const key = [w.projectId, normalizePersonName(w.name), w.type, w.kind, w.dailyRate].join('|');
+    bySiteName.set(key, [...(bySiteName.get(key) ?? []), w]);
+  }
+  for (const g of bySiteName.values()) {
+    if (g.length < 2) continue;
+    const phones = new Set(g.map(w => normalizePhone(w.phone)).filter(Boolean));
+    if (phones.size > 1) continue; // alag mobile = alag bande
+    groups.push(g);
+  }
+  return groups;
+}
+/** Add karte waqt duplicate warning: name+mobile, ya mobile khali ho
+ *  to ek hi site mein ek hi naam+kaam+rate wala maujooda banda. */
+export function findLikelyDuplicate(state: AppState, args: { name: string; phone: string; projectId: string; type: string; rate: number }) {
+  const byPhone = findDuplicateWorker(state, args.name, args.phone);
+  if (byPhone) return byPhone;
+  return state.workers.find(w => !w.archived && !w.duplicateOk
+    && w.projectId === args.projectId
+    && normalizePersonName(w.name) === normalizePersonName(args.name)
+    && w.type === args.type && w.dailyRate === args.rate
+    && (!normalizePhone(w.phone) || !normalizePhone(args.phone)
+      || normalizePhone(w.phone) === normalizePhone(args.phone)));
+}
+/** Sync/merge se ek hi record do dafa aa jaye (wohii id) to ek rakho. */
+export function dedupeById(state: AppState): number {
+  let removed = 0;
+  for (const key of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','naapEntries','stockEntries','sharedExpenses','approvalRequests'] as const) {
+    const list = (state as unknown as Record<string, { id: string }[]>)[key];
+    if (!Array.isArray(list)) continue;
+    const seen = new Set<string>();
+    const kept = list.filter(r => {
+      if (!r.id || seen.has(r.id)) { removed++; return false; }
+      seen.add(r.id); return true;
+    });
+    (state as unknown as Record<string, unknown>)[key] = kept;
+  }
+  return removed;
+}
+/** Bilkul wohi payment do dafa (wohii site/banda, tareekh, raqam,
+ *  tareeqa, note) — sync par dono device se add ho jane se banti hai
+ *  (malik received 30,000 se 60,000 wala shak). Doosri void ho jati
+ *  hai, Hatayi gayi se restore mumkin, delete kabhi nahi. */
+export function voidExactDuplicatePayments(state: AppState): number {
+  let n = 0;
+  const seenOwner = new Set<string>();
+  for (const p of state.ownerPayments) {
+    if (p.voided) continue;
+    const key = [p.projectId, p.ownerId, p.date, p.amount, p.method, (p.note ?? '').trim()].join('|');
+    if (seenOwner.has(key)) { p.voided = true; n++; } else seenOwner.add(key);
+  }
+  const seenWorker = new Set<string>();
+  for (const p of state.workerPayments) {
+    if (p.voided) continue;
+    const key = [p.projectId, p.workerId, p.date, p.amount, p.type, (p.note ?? '').trim()].join('|');
+    if (seenWorker.has(key)) { p.voided = true; n++; } else seenWorker.add(key);
+  }
+  return n;
 }
 /**
  * Duplicate record ko asal member mein merge karo — kuch hard-delete nahi:

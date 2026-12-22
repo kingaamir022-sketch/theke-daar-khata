@@ -1117,3 +1117,5 @@ td.num{font-size:14px}
 .site-open-btn{margin-top:8px}
 .open-site-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;background:var(--surface-2,#eef6f3);border:1px solid var(--border,#d8e6df);border-radius:14px}
 .open-site-bar .grow{flex:1 1 auto;min-width:0;font-size:17px}
+
+.spin{animation:tdk-spin .8s linear infinite}@keyframes tdk-spin{to{transform:rotate(360deg)}}

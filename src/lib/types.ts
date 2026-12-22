@@ -22,6 +22,8 @@ export interface Worker {
   contractTotal?: number; contractDesc?: string; cnic?: string; notes?: string; lang: MsgLang;
   /** Soft-removed (Banda Hatayein): hidden from lists/attendance/queue/pay run, history preserved, restorable. */
   archived?: boolean; archivedAt?: string;
+  /** User confirm: ek naam ke do asal bande, alag rakho — duplicate merge nahi chhedega. */
+  duplicateOk?: boolean;
 }
 export interface RateHistory { id: string; workerId: string; rate: number; effectiveFrom: string }
 export interface Attendance {

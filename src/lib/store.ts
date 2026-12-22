@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
 import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
-import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, mergeAllDuplicateWorkers, voidDuplicateAttendance } from './logic';
+import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, mergeAllDuplicateWorkers, voidDuplicateAttendance, dedupeById, voidExactDuplicatePayments } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
 class TdkDb extends Dexie {
@@ -112,6 +112,9 @@ export function normalizeState(raw: Partial<AppState>): AppState {
     if (!Array.isArray(s[k])) (s as unknown as Record<string, unknown>)[k] = [];
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};
+  dedupeById(s); // sync se wohi record do dafa aaye to ek
+  const dupPay = voidExactDuplicatePayments(s);
+  if (dupPay) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-payment-void', detail: `${dupPay} bilkul wohi payment do dafa thi, doosri void (Hatayi gayi se restore mumkin)` });
   ensureSiteLinks(s); // v1.7.0 site-wise: purane record apni site se jud jayein, hisaab same
   // v1.7.8 duplicate member: wohi name + mobile dobara add ho gaya ho to
   // ek hi khata reh jaye (merge + archive, kuch delete nahi) — jitne log

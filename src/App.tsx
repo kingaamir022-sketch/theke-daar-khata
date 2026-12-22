@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, findLikelyDuplicate, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
 import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, watchCloudDoc, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
@@ -53,6 +53,8 @@ export default function App() {
   // click karein woh khule, andar sirf usi site ka sab kuch.
   const [tab, setTabRaw] = useState<Tab>('sites');
   const [siteOpened, setSiteOpened] = useState(false);
+  const [lastRefresh, setLastRefresh] = useState('');
+  const [refreshing, setRefreshing] = useState(false);
   const setTab = (v: Tab) => { setTabRaw(v); history.replaceState(null, '', '#' + v); };
   const [siteId, setSiteIdRaw] = useState<string>(() => { try { return localStorage.getItem('tdk-site-id') ?? ''; } catch { return ''; } });
   const setSiteId = (v: string) => { setSiteIdRaw(v); try { localStorage.setItem('tdk-site-id', v); } catch { /* ignore */ } };
@@ -379,7 +381,19 @@ export default function App() {
     { id: 'report', label: L.report, ico: 'chart' },
   ];
   const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
-  const ctx = { state, update, L, site, siteId: effectiveSiteId, setSiteId, siteOpened, openSite: (id: string) => { setSiteId(id); setSiteOpened(true); setLedgerPerson(''); setTab('home'); }, goSites: () => { setSiteOpened(false); setLedgerPerson(''); setTab('sites'); }, peopleForm, setPeopleForm, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
+  const doRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const u = gmailRef.current;
+      if (u && !needsEmailVerification(u)) await runGmailSync(u);
+      runUpdateCheck();
+      setLastRefresh(new Date().toISOString());
+      showToast('✓ ' + L.refreshed);
+    } finally { setRefreshing(false); }
+  };
+  const pullRef = useRef<number | null>(null);
+  const ctx = { state, update, L, site, siteId: effectiveSiteId, setSiteId, siteOpened, openSite: (id: string) => { setSiteId(id); setSiteOpened(true); setLedgerPerson(''); setTab('home'); }, goSites: () => { setSiteOpened(false); setLedgerPerson(''); setTab('sites'); }, peopleForm, setPeopleForm, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, doRefresh, refreshing, lastRefresh, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
 
   return (
     <div className="layout">
@@ -402,7 +416,12 @@ export default function App() {
           <div className="small muted num">Theke Daar Khata v{APP_VERSION}</div>
         </div>
       </aside>
-      <main className="main">
+      <main className="main"
+        onTouchStart={e => { pullRef.current = window.scrollY <= 0 ? e.touches[0].clientY : null; }}
+        onTouchEnd={e => {
+          if (pullRef.current !== null && e.changedTouches[0].clientY - pullRef.current > 80) void ctx.doRefresh();
+          pullRef.current = null;
+        }}>
         <header className="appbar">
           <div className="brand"><Logo size={42} />
             <h1>{L.app}</h1>
@@ -411,6 +430,7 @@ export default function App() {
           <button className="icon-btn lang-btn" aria-label="language" onClick={() => update(s => { s.settings.lang = s.settings.lang === 'ur' ? 'en' : 'ur'; }, 'ui-pref')}>{state.settings.lang === 'ur' ? 'English' : 'اردو'}</button>
           <button className="icon-btn" aria-label="dark" onClick={() => update(s => { s.settings.dark = !s.settings.dark; }, 'ui-pref')}>
             <Icon name={state.settings.dark ? 'sun' : 'moon'} size={22} /></button>
+          <button className="icon-btn" aria-label="refresh" title={L.refreshNow} onClick={() => void ctx.doRefresh()}><span className={refreshing ? 'spin' : ''} style={{ display: 'inline-flex' }}><Icon name="refresh" size={22} /></span></button>
           <button className="icon-btn" aria-label="settings" onClick={() => setTab('settings')}><Icon name="settings" size={22} /></button>
         </header>
         {siteOpened && site && tab !== 'sites' && (
@@ -485,6 +505,7 @@ type Ctx = {
   updateDismissed: boolean; dismissUpdate: () => void;
   gmailUser: GmailUser | null; syncPhase: SyncPhase; gmailLastSync: string; gmailBusy: boolean;
   gmailLogin: () => void; gmailLogout: () => void; gmailSyncNow: () => void;
+  doRefresh: () => Promise<void>; refreshing: boolean; lastRefresh: string;
 };
 
 /** Update button (v1.5.0, Play Protect fix).
@@ -879,6 +900,7 @@ function SitesView(c: Ctx) {
     <div>
       {shouldShowUpdateBanner(c.updateInfo, c.updateDismissed ? c.updateInfo?.version : null) && <UpdateBanner {...c} />}
       <h2 className="section-title"><Icon name="home" size={26} />{L.sitesList}</h2>
+      <div className="row wrap mb"><button className="btn btn-sm" disabled={c.refreshing} onClick={() => void c.doRefresh()}><Icon name="refresh" size={18} />{L.refreshNow}</button>{c.lastRefresh && <span className="small muted num">{L.lastRefresh}: {pkStamp(c.lastRefresh)}</span>}<span className="small muted">{L.pullRefresh}</span></div>
       <ApprovalsCard {...c} />
       {state.projects.map(pr => { const ss = siteSummary(state, pr); const tot = projectTotals(state, pr); return (
         <button key={pr.id} type="button" className="site-card site-open-card" onClick={() => c.openSite(pr.id)}>
@@ -2135,18 +2157,19 @@ function People(c: Ctx) {
   const [workerSite, setWorkerSite] = useState('');
   const [moveTarget, setMoveTarget] = useState<Record<string, string>>({});
   const [name, setName] = useState(''); const [phone, setPhone] = useState('');
-  const dupWorker = show === 'worker' && name.trim() ? findDuplicateWorker(state, name, phone) : undefined;
+  const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
+  const [dupSeparateOk, setDupSeparateOk] = useState(false);
+  const dupWorker = show === 'worker' && name.trim() ? findLikelyDuplicate(state, { name, phone, projectId: workerSite || c.siteId, type: wType, rate: num(rate) }) : undefined;
   const malikDup = show === 'worker' && name.trim() && (workerSite || c.siteId) ? malikNameMatch(state, workerSite || c.siteId, name, phone) : undefined;
   const dupGroups = duplicateWorkerGroups(state);
   const [address, setAddress] = useState(''); const [msgLang, setMsgLang] = useState<MsgLang>('roman');
-  const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
   const [kind, setKind] = useState<'daily' | 'contract'>('daily');
   const [contractTotal, setContractTotal] = useState(''); const [contractDesc, setContractDesc] = useState('');
   const [siteOwner, setSiteOwner] = useState(''); const [siteAmount, setSiteAmount] = useState('');
   const [siteContractType, setSiteContractType] = useState<'total'|'daily'>('total'); const [siteDailyRate, setSiteDailyRate] = useState('');
   const [siteStatus, setSiteStatus] = useState<'active' | 'completed'>('active');
   const [cnic, setCnic] = useState(''); const [startDate, setStartDate] = useState(today()); const [notes, setNotes] = useState('');
-  const reset = () => { setName(''); setPhone(''); setAddress(''); setCnic(''); setNotes(''); setWorkerSite(''); setShow(''); };
+  const reset = () => { setName(''); setPhone(''); setAddress(''); setCnic(''); setNotes(''); setWorkerSite(''); setDupSeparateOk(false); setShow(''); };
 
   if (c.ledgerPerson) return <Ledger {...c} personId={c.ledgerPerson} back={() => c.setLedgerPerson('')} />;
   return (
@@ -2188,7 +2211,8 @@ function People(c: Ctx) {
               {state.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
             {malikDup && <p><span className="chip chip-red">⚠ {L.malikNotWorker}: {malikDup.name}</span></p>}
             {dupWorker && <p><span className="chip chip-red">⚠ {L.duplicateMember}: {dupWorker.name} · <span className="num">{dupWorker.phone}</span> — {state.projects.find(pr => pr.id === dupWorker.projectId)?.name}</span>{' '}
-              <button type="button" className="btn btn-sm" onClick={() => { c.setSiteId(dupWorker.projectId); c.setLedgerPerson(dupWorker.id); }}>{L.duplicateOpen}</button></p>}
+              <button type="button" className="btn btn-sm" onClick={() => { c.setSiteId(dupWorker.projectId); c.setLedgerPerson(dupWorker.id); }}>{L.duplicateOpen}</button>{' '}
+              <label className="small"><input type="checkbox" checked={dupSeparateOk} onChange={e => setDupSeparateOk(e.target.checked)} /> {L.duplicateSeparate}</label></p>}
             {wType !== 'supplier' && <><label className="f">{L.type}</label><select className="input" value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
               <option value="daily">{L.dailyWorker}</option><option value="contract">{L.contractWorker}</option></select></>}
             {kind === 'daily' && wType !== 'supplier' && <><label className="f">{L.dailyRate}</label>
@@ -2199,12 +2223,13 @@ function People(c: Ctx) {
               <label className="f">{L.workDesc}</label><input className="input" value={contractDesc} onChange={e => setContractDesc(e.target.value)} /></>}
           </>}
           <div className="row wrap mt">
-            <button className="btn btn-primary" disabled={!name.trim() || (show === 'worker' && (!(workerSite || c.siteId) || !!dupWorker || !!malikDup))} onClick={() => {
+            <button className="btn btn-primary" disabled={!name.trim() || (show === 'worker' && (!(workerSite || c.siteId) || (!!dupWorker && !dupSeparateOk) || !!malikDup))} onClick={() => {
               if (show === 'owner') update(s => s.owners.push({ id: uid(), name, phone, address, notes, lang: msgLang }), 'add-owner', name);
               else if (show === 'site') { const id = uid(); update(s => { let oid = siteOwner; if (!oid) { oid = uid(); s.owners.push({ id: oid, name: name.trim(), phone: '', address: '', notes: '', lang: 'roman' }); } s.projects.push({ id, name: name.trim(), ownerId: oid, contractAmount: siteContractType === 'total' ? num(siteAmount) : 0, contractType: siteContractType, ownerDailyRate: siteContractType === 'daily' ? num(siteDailyRate) : undefined, startDate, status: siteStatus, notes }); }, 'add-site', name); c.setSiteId(id); }
               else update(s => {
                 const id = uid();
-                s.workers.push({ id, name, phone, type: wType, projectId: workerSite || c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang });
+                s.workers.push({ id, name, phone, type: wType, projectId: workerSite || c.siteId, kind: wType === 'supplier' ? 'daily' : kind, dailyRate: num(rate), contractTotal: num(contractTotal), contractDesc, cnic: cnic || undefined, lang: msgLang, duplicateOk: dupSeparateOk || undefined });
+                if (dupSeparateOk && dupWorker) { const ex = s.workers.find(x => x.id === dupWorker.id); if (ex) ex.duplicateOk = true; }
                 if (kind === 'daily' && wType !== 'supplier') s.rateHistory.push({ id: uid(), workerId: id, rate: num(rate), effectiveFrom: today() });
               }, 'add-worker', `${name} (${wType})`);
               reset(); c.success('✓ ' + L.save);

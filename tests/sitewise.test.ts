@@ -448,3 +448,48 @@ describe('v1.8.0 — owner approval: guzri tareekh / lagi haazri', () => {
     expect(normalizeState(raw).approvalRequests).toEqual([]);
   });
 });
+
+describe('v1.8.1 — duplicate banda mobile khali ho tab bhi (Azam video case)', () => {
+  it('ek site, ek naam, wohi rate, mobile khali: merge, ek hi dikhe, hisaab sahi', async () => {
+    const { findLikelyDuplicate } = await import('../src/lib/logic');
+    const s = twoSites();
+    // Video case: Muhammad Azam Mistri 2400 do dafa, wohi 10½ din
+    s.workers = [
+      { id: 'azam1', name: 'Muhammad Azam', phone: '', type: 'mistri', projectId: 'p1', kind: 'daily', dailyRate: 2400, lang: 'ur' },
+      { id: 'azam2', name: 'Muhammad Azam', phone: '', type: 'mistri', projectId: 'p1', kind: 'daily', dailyRate: 2400, lang: 'ur' },
+    ];
+    s.attendance = [];
+    for (let d = 1; d <= 10; d++) {
+      const date = `2026-12-${String(d).padStart(2, '0')}`;
+      s.attendance.push({ id: 'a1-' + d, workerId: 'azam1', projectId: 'p1', date, status: 'full', rateUsed: 2400, amount: 2400 });
+      s.attendance.push({ id: 'a2-' + d, workerId: 'azam2', projectId: 'p1', date, status: 'full', rateUsed: 2400, amount: 2400 });
+    }
+    s.attendance.push({ id: 'a1-11', workerId: 'azam1', projectId: 'p1', date: '2026-12-11', status: 'half', rateUsed: 2400, amount: 1200 });
+    s.attendance.push({ id: 'a2-11', workerId: 'azam2', projectId: 'p1', date: '2026-12-11', status: 'half', rateUsed: 2400, amount: 1200 });
+    s.workerPayments = [{ id: 'p1x', workerId: 'azam1', projectId: 'p1', date: '2026-12-12', amount: 20000, type: 'weekly', note: '', voided: false }];
+    expect(findLikelyDuplicate(s, { name: 'Muhammad Azam', phone: '', projectId: 'p1', type: 'mistri', rate: 2400 })?.id).toBe('azam1');
+    const norm = normalizeState(s);
+    expect(siteMembers(norm, 'p1')).toHaveLength(1);
+    const led = workerLedger(norm, 'azam1');
+    expect(led.dihaadi).toBe(10.5); expect(led.earned).toBe(25200);
+    expect(led.paid).toBe(20000); expect(led.balance).toBe(5200);
+    expect(laborTotals(norm, 'p1').all.count).toBe(1);
+    expect(norm.workers.find(w => w.id === 'azam2')?.archived).toBe(true); // delete nahi
+    // alag banda confirm (duplicateOk) ho to merge nahi
+    const s2 = twoSites();
+    s2.workers = s.workers.map(w => ({ ...w, archived: false, duplicateOk: true }));
+    s2.attendance = [];
+    expect(siteMembers(normalizeState(s2), 'p1')).toHaveLength(2);
+  });
+  it('malik payment bilkul wohi do dafa: doosri void, received ek dafa', () => {
+    const s = twoSites();
+    s.ownerPayments = [
+      { id: 'op1', projectId: 'p1', ownerId: 'o1', date: '2026-12-15', amount: 30000, method: 'Cash', note: '', voided: false },
+      { id: 'op2', projectId: 'p1', ownerId: 'o1', date: '2026-12-15', amount: 30000, method: 'Cash', note: '', voided: false },
+      { id: 'op3', projectId: 'p1', ownerId: 'o1', date: '2026-12-16', amount: 30000, method: 'Cash', note: '', voided: false },
+    ];
+    const norm = normalizeState(s);
+    expect(projectTotals(norm, norm.projects[0]).received).toBe(60000); // 15 + 16 Dec, duplicate nahi
+    expect(norm.ownerPayments.find(p => p.id === 'op2')?.voided).toBe(true);
+  });
+});
