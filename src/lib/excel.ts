@@ -12,7 +12,7 @@
  */
 import type { AppState } from './types';
 import { today } from './types';
-import { laborTotals, projectTotals, sharedExpenseTotal, sharedExpensesOf, weekdayName, workerLedger } from './logic';
+import { isMalikWorker, laborTotals, projectTotals, sharedExpenseTotal, sharedExpensesOf, weekdayName, workerLedger } from './logic';
 import { multiSiteTotals } from './phase23';
 import { sanitizeStateForExport } from './security';
 import { normalizeState } from './store';
@@ -50,7 +50,7 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
     rows: [
       ['مکان (Makan/Site)', 'مالک (Owner)', 'ٹھیکہ (Contract Rs)', 'ملا ہوا (Received Rs)', 'بقایا لینا ہے (Remaining Rs)', 'ممبران (Members)', 'ممبران کو دیا (Paid Rs)', 'ممبران کا بقایا (Baqaya Rs)'],
       ...state.projects.map(pr => { const t = projectTotals(state, pr); const l = laborTotals(state, pr.id);
-        return [pr.name, ownerName(pr.ownerId), t.contractTotal, t.received, t.remaining, l.all.count, l.all.paid, l.all.baqaya]; }),
+        return [pr.name, ownerName(pr.ownerId), t.contractTotal, t.received, t.contractTotal > 0 ? t.remaining : 'Contract raqam set nahi', l.all.count, l.all.paid, l.all.baqaya]; }),
       ['کل (TOTAL)', '', multi.contractTotal, multi.received, multi.remaining, lt.all.count, lt.all.paid, lt.all.baqaya],
     ],
   };
@@ -60,13 +60,14 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
   const used = new Set(['summary', '_data']);
   const siteSheets: ExcelSheet[] = state.projects.map(pr => {
     const t = projectTotals(state, pr);
-    const members = state.workers.filter(w => w.projectId === pr.id);
+    const members = state.workers.filter(w => w.projectId === pr.id && !isMalikWorker(state, w));
+    const memberIds = new Set(members.map(w => w.id));
     const rows: (string | number)[][] = [
       [`${pr.name} — ${ownerName(pr.ownerId)}`, today()],
       ['ٹھیکے کی قسم (Contract type)', pr.contractType === 'daily' ? `دیہاڑی پر — فی دیہاڑی ${pr.ownerDailyRate ?? 0} Rs, کمائی ہوئی دیہاڑیاں ${t.ownerDihaadi}` : 'کل رقم پر'],
       ['ٹھیکہ (Contract Rs)', t.contractTotal],
       ['مالک سے ملا ہوا (Received from owner Rs)', t.received],
-      ['بقایا لینا ہے (Remaining to receive Rs)', t.remaining],
+      ['بقایا لینا ہے (Remaining to receive Rs)', t.contractTotal > 0 ? t.remaining : 'Contract raqam set nahi — mila hua alag likha hai'],
       ['مزدوری کل (Labor Rs)', t.labor],
       ['مٹیریل/خرچہ (Material/Expense Rs)', t.material],
       [],
@@ -77,14 +78,14 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
       [],
       ['حاضری (Attendance) — sirf is makan ke member'],
       ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'حاضری (Status)', 'بدلی بندہ (Substitute)', 'ریٹ (Rate Rs)', 'رقم (Amount Rs)', 'حالت (State)'],
-      ...state.attendance.filter(a => a.projectId === pr.id)
+      ...state.attendance.filter(a => a.projectId === pr.id && memberIds.has(a.workerId))
         .sort((a, b) => a.date.localeCompare(b.date)).map(a => [
           a.date, weekdayName(a.date, lang), workerName(a.workerId), a.status,
           a.substituteName ?? '', a.rateUsed, a.voided ? 0 : a.amount, a.voided ? 'VOID' : '']),
       [],
       ['ممبران کو ادائیگی (Payments to members)'],
       ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'قسم (Kind)', 'طریقہ (Method)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
-      ...state.workerPayments.filter(x => x.projectId === pr.id)
+      ...state.workerPayments.filter(x => x.projectId === pr.id && memberIds.has(x.workerId))
         .sort((a, b) => a.date.localeCompare(b.date)).map(x => [
           x.date, weekdayName(x.date, lang), workerName(x.workerId), x.type, x.method ?? '', x.voided ? 0 : x.amount, x.note ?? '', x.voided ? 'VOID' : '']),
       [],

@@ -2,11 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, moveWorkerToSite, findDuplicateWorker, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, moveWorkerToSite, findDuplicateWorker, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
 import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
-import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, multiSiteTotals, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
+import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
 import { APP_VERSION, checkForUpdate, currentPlatform, mergeUpdateCheck, resolveUpdateDownload, sanitizeCachedUpdate, shouldShowUpdateBanner, UPDATE_CHECK_INTERVAL_MS, type UpdateInfo } from './lib/version';
 import { canOpenUpdateUrl, chooseInstallFlow } from './lib/installer';
@@ -14,7 +14,7 @@ import { buildExcelBytes, parseExcelRestore } from './lib/excel';
 import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedBackup, loadPinLock, mergeRestoredSecrets, pinLockRemainingMs, registerPinFailure, safeLogoSrc, sanitizeStateForExport, savePinLock, verifyPin } from './lib/security';
 import { Icon, Logo, Avatar } from './icons';
 
-type Tab = 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
+type Tab = 'sites' | 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
 const CAT_UR: Record<string, string> = { Cement: 'سیمنٹ', Steel: 'سریا', Sand: 'ریت', Bricks: 'اینٹیں', Transport: 'ٹرانسپورٹ', 'Tea/Food': 'چائے/کھانا', Other: 'دیگر' };
 const catLabel = (cat: string, lang: string) => lang === 'ur' ? `${CAT_UR[cat] ?? cat} (${cat})` : cat;
 const num = (v: string) => Math.max(0, Math.round(Number(v) || 0));
@@ -49,10 +49,10 @@ function printHtml(title: string, body: string) {
 
 export default function App() {
   const [state, setState] = useState<AppState | null>(null);
-  const [tab, setTabRaw] = useState<Tab>(() => {
-    const h = location.hash.replace('#', '') as Tab;
-    return ['home','attendance','money','people','report','settings','send','quotation'].includes(h) ? h : 'home';
-  });
+  // Site-first (user order v1.7.9): pehle SITES ki list, jis site par
+  // click karein woh khule, andar sirf usi site ka sab kuch.
+  const [tab, setTabRaw] = useState<Tab>('sites');
+  const [siteOpened, setSiteOpened] = useState(false);
   const setTab = (v: Tab) => { setTabRaw(v); history.replaceState(null, '', '#' + v); };
   const [siteId, setSiteIdRaw] = useState<string>(() => { try { return localStorage.getItem('tdk-site-id') ?? ''; } catch { return ''; } });
   const setSiteId = (v: string) => { setSiteIdRaw(v); try { localStorage.setItem('tdk-site-id', v); } catch { /* ignore */ } };
@@ -341,7 +341,7 @@ export default function App() {
     { id: 'report', label: L.report, ico: 'chart' },
   ];
   const roleLabel = role === 'owner' ? L.ownerRole : role === 'munshi' ? L.munshi : L.viewer;
-  const ctx = { state, update, L, site, siteId: effectiveSiteId, setSiteId, peopleForm, setPeopleForm, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
+  const ctx = { state, update, L, site, siteId: effectiveSiteId, setSiteId, siteOpened, openSite: (id: string) => { setSiteId(id); setSiteOpened(true); setLedgerPerson(''); setTab('home'); }, goSites: () => { setSiteOpened(false); setLedgerPerson(''); setTab('sites'); }, peopleForm, setPeopleForm, setTab, showToast, success, setLedgerPerson, ledgerPerson, online, setUnlocked, role, setRole, updateInfo, setUpdateInfo, applyUpdateInfo, updateDismissed, dismissUpdate, gmailUser, syncPhase, gmailLastSync, gmailBusy, gmailLogin, gmailLogout, gmailSyncNow: () => { if (gmailUser) void runGmailSync(gmailUser); } };
 
   return (
     <div className="layout">
@@ -352,8 +352,10 @@ export default function App() {
               <span className="chip chip-amber">{L.ownerBadge}</span></div>
             <div className="small muted num" dir="ltr">{appOwnerOf(state).email}</div></div>
         </div>
+        <button className={'side-btn' + (tab === 'sites' ? ' active' : '')} onClick={() => ctx.goSites()}>
+          <Icon name="home" size={23} />{L.site}</button>
         {[...tabs, { id: 'send' as Tab, label: L.sendAll, ico: 'chat' }, { id: 'quotation' as Tab, label: L.quotation, ico: 'file' }, { id: 'settings' as Tab, label: L.settings, ico: 'settings' }].map(x => (
-          <button key={x.id} className={'side-btn' + (tab === x.id ? ' active' : '')} onClick={() => setTab(x.id)}>
+          <button key={x.id} className={'side-btn' + (tab === x.id ? ' active' : '')} onClick={() => (siteOpened || x.id === 'settings' ? setTab(x.id) : ctx.goSites())}>
             <Icon name={x.ico} size={23} />{x.label}</button>
         ))}
         <div className="side-foot">
@@ -373,6 +375,14 @@ export default function App() {
             <Icon name={state.settings.dark ? 'sun' : 'moon'} size={22} /></button>
           <button className="icon-btn" aria-label="settings" onClick={() => setTab('settings')}><Icon name="settings" size={22} /></button>
         </header>
+        {siteOpened && site && tab !== 'sites' && (
+          <div className="open-site-bar">
+            <button className="btn btn-sm" onClick={() => ctx.goSites()}>{L.backToSites}</button>
+            <b className="grow">{site.name}</b>
+            <span className="chip">{L.malikLabel}: {state.owners.find(o => o.id === site.ownerId)?.name ?? ''}</span>
+            <span className="chip chip-green">{L.insideSiteOnly}</span>
+          </div>
+        )}
         {state.demo && (
           <div className="demo-strip">
             <span className="chip chip-amber">{L.demo}</span>
@@ -381,12 +391,13 @@ export default function App() {
           </div>
         )}
         <div className="page" key={tab}>
-        {tab === 'home' && <Home {...ctx} />}
-        {tab === 'attendance' && <AttendanceView {...ctx} />}
-        {tab === 'money' && <Money {...ctx} />}
-        {tab === 'people' && <People {...ctx} />}
-        {tab === 'report' && <Report {...ctx} />}
-        {tab === 'send' && <SendQueue {...ctx} />}
+        {(tab === 'sites' || (!siteOpened && tab !== 'settings' && tab !== 'quotation')) && <SitesView {...ctx} />}
+        {siteOpened && tab === 'home' && <Home {...ctx} />}
+        {siteOpened && tab === 'attendance' && <AttendanceView {...ctx} />}
+        {siteOpened && tab === 'money' && <Money {...ctx} />}
+        {siteOpened && tab === 'people' && <People {...ctx} />}
+        {siteOpened && tab === 'report' && <Report {...ctx} />}
+        {siteOpened && tab === 'send' && <SendQueue {...ctx} />}
         {tab === 'settings' && <Settings {...ctx} />}
         {tab === 'quotation' && <QuotationView {...ctx} />}
         </div>
@@ -395,13 +406,13 @@ export default function App() {
       <button className="fab fab-desktop" aria-label="quick add" onClick={() => setTab('money')}><Icon name="plus" size={30} /></button>
       <nav className="bottomnav">
         {tabs.slice(0, 2).map(x => (
-          <button key={x.id} className={tab === x.id ? 'active' : ''} onClick={() => setTab(x.id)}>
+          <button key={x.id} className={tab === x.id ? 'active' : ''} onClick={() => (siteOpened ? setTab(x.id) : ctx.goSites())}>
             <Icon name={x.ico} size={24} /><span>{x.label}</span>
           </button>
         ))}
-        <button className="nav-add" aria-label="quick add" onClick={() => setTab('money')}><Icon name="plus" size={28} /></button>
+        <button className="nav-add" aria-label="quick add" onClick={() => (siteOpened ? setTab('money') : ctx.goSites())}><Icon name="plus" size={28} /></button>
         {tabs.slice(2).map(x => (
-          <button key={x.id} className={tab === x.id ? 'active' : ''} onClick={() => setTab(x.id)}>
+          <button key={x.id} className={tab === x.id ? 'active' : ''} onClick={() => (siteOpened ? setTab(x.id) : ctx.goSites())}>
             <Icon name={x.ico} size={24} /><span>{x.label}</span>
           </button>
         ))}
@@ -429,7 +440,7 @@ export default function App() {
 type Ctx = {
   state: AppState; update: (fn: (s: AppState) => void, a?: string, d?: string, o?: string, n?: string) => void;
   L: ReturnType<typeof t>; site: AppState['projects'][0] | undefined; siteId: string;
-  setSiteId: (v: string) => void; peopleForm: '' | 'owner' | 'site' | 'worker'; setPeopleForm: (v: '' | 'owner' | 'site' | 'worker') => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
+  setSiteId: (v: string) => void; siteOpened: boolean; openSite: (id: string) => void; goSites: () => void; peopleForm: '' | 'owner' | 'site' | 'worker'; setPeopleForm: (v: '' | 'owner' | 'site' | 'worker') => void; setTab: (v: Tab) => void; showToast: (m: string, undo?: () => void) => void;
   setLedgerPerson: (v: string) => void; ledgerPerson: string; online: boolean; setUnlocked: (v: boolean) => void;
   success: (m?: string) => void; role: Role; setRole: (r: Role) => void;
   updateInfo: UpdateInfo | null; setUpdateInfo: (i: UpdateInfo | null) => void; applyUpdateInfo: (i: UpdateInfo) => void;
@@ -764,15 +775,34 @@ function EmptyState({ text }: { text: string }) {
     <p>{text}</p></div>;
 }
 
-function SiteChips({ state, siteId, setSiteId }: Ctx) {
-  if (!state.projects.length) return null;
+/** Baqaya lena display: contract raqam hi na likhi ho (0) to negative
+ *  "-30,000" ajeeb lagta hai — saaf likho ke contract set nahi, mila
+ *  hua alag hai. Hisaab (remaining) andar waisa hi rehta hai. */
+function remainingText(L: Ctx['L'], tot: { contractTotal: number; received: number; remaining: number }) {
+  return tot.contractTotal > 0 ? fmtRs(tot.remaining) : `${L.contractNotSet} · ${L.received}: ${fmtRs(tot.received)}`;
+}
+
+/** SITE-FIRST (user order v1.7.9): pehle sites ki list, jis par click
+ *  karein woh khule. Card par malik alag label ke saath (worker count
+ *  mein kabhi nahi), worker count sirf asal worker. */
+function SitesView(c: Ctx) {
+  const { state, L } = c;
   return (
-    <div className="site-chips">
-      {state.projects.map(p => (
-        <button key={p.id} className={'site-chip' + (p.id === siteId ? ' active' : '')} onClick={() => setSiteId(p.id)}>
-          {p.name}{p.status === 'completed' ? ' ✓' : ''}
-        </button>
-      ))}
+    <div>
+      {shouldShowUpdateBanner(c.updateInfo, c.updateDismissed ? c.updateInfo?.version : null) && <UpdateBanner {...c} />}
+      <h2 className="section-title"><Icon name="home" size={26} />{L.sitesList}</h2>
+      {state.projects.map(pr => { const ss = siteSummary(state, pr); const tot = projectTotals(state, pr); return (
+        <button key={pr.id} type="button" className="site-card site-open-card" onClick={() => c.openSite(pr.id)}>
+          <span className="row wrap"><b className="grow site-open-name">{pr.name}</b>
+            <span className="chip">{L.malikLabel}: {ss.owner?.name ?? ''}</span>
+            <span className="chip chip-blue">{ss.memberCount} {L.worker}</span>
+            <span className="chip">{pr.contractType === 'daily' ? `${L.contractDailyType} ${fmtRs(pr.ownerDailyRate ?? 0)}` : tot.contractTotal > 0 ? `${L.contractTotalType} ${fmtRs(pr.contractAmount)}` : L.contractNotSet}</span></span>
+          <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{remainingText(L, tot)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b> · {L.mushtarkaTotal}: <b>{fmtRs(sharedExpenseTotal(state, pr.id))}</b></span>
+          <span className="chip chip-green site-open-btn">{L.openSite} →</span>
+        </button>); })}
+      {!state.projects.length && <div className="card muted mb">{L.addSiteFirst}</div>}
+      <button className="btn btn-accent mt" disabled={c.role === 'viewer'}
+        onClick={() => { c.setPeopleForm('site'); if (c.site) c.openSite(c.site.id); c.setTab('people'); }}>+ {L.addSite}</button>
     </div>
   );
 }
@@ -816,7 +846,7 @@ function MalikPaisayPanel({ c, project, defaultOpen = false }: { c: Ctx; project
           <p className="small muted">{L.malikPaisayHint} · {project.name}</p>
           <div className="pay-grid">
             <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(tot.received)}</div></div>
-            <div className="pay-box pay-box-baqaya"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(tot.remaining)}</div></div>
+            <div className="pay-box pay-box-baqaya"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{remainingText(L, tot)}</div></div>
           </div>
           <div className="grid2">
             <div><label className="f">{L.amount} (Rs)</label><input className="input num" inputMode="numeric" value={amt} onChange={e => setAmt(e.target.value)} placeholder="50000" /></div>
@@ -929,31 +959,6 @@ function MushtarkaPanel({ c, project }: { c: Ctx; project: AppState['projects'][
   );
 }
 
-function SiteSwitcher(c: Ctx) {
-  const { state, L } = c;
-  return (
-    <section className="card mb site-switcher">
-      <h3><Icon name="home" />{L.chooseSite}</h3>
-      {state.projects.map(pr => { const ss = siteSummary(state, pr); const active = c.site?.id === pr.id; return (
-        <div key={pr.id} className={'site-card' + (active ? ' active' : '')}>
-          <button type="button" className="site-card-main" onClick={() => c.setSiteId(pr.id)}>
-          <span className="row wrap"><b className="grow">{active ? '✓ ' : ''}{pr.name}</b>
-            <span className="chip">{ss.owner?.name ?? ''}</span>
-            <span className="chip chip-blue">{ss.memberCount} {L.worker}</span>
-            <span className="chip">{pr.contractType === 'daily' ? `${L.contractDailyType} ${fmtRs(pr.ownerDailyRate ?? 0)}` : `${L.contractTotalType} ${fmtRs(pr.contractAmount)}`}</span></span>
-          <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{fmtRs(ss.remaining)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b> · {L.mushtarkaTotal}: <b>{fmtRs(sharedExpenseTotal(state, pr.id))}</b></span>
-          </button>
-          <MalikPaisayPanel c={c} project={pr} />
-          <MushtarkaPanel c={c} project={pr} />
-        </div>); })}
-      {!state.projects.length && <p className="muted">{L.addSiteFirst}</p>}
-      {c.site && <p className="small mt"><span className="chip chip-green">✓ {c.site.name} — {L.thisSiteOnly}</span></p>}
-      <button className="btn btn-accent mt" disabled={c.role === 'viewer'}
-        onClick={() => { c.setPeopleForm('site'); c.setTab('people'); }}>+ {L.addSite}</button>
-    </section>
-  );
-}
-
 let reminderNotified = false;
 /** Mazdoor + Mistri kul: kul dihaadiyan, dihaadiyon ki kul raqam, kul diya gaya, baqaya.
  *  Mistri / mazdoor alag line bhi. Removed bande aur voided record shamil nahi. */
@@ -968,7 +973,8 @@ function LaborTotalsCard(c: Ctx) {
   return (
     <div className="card mb"><h3><Icon name="people" />{L.mazdoorMistriKul}{c.site ? ` — ${c.site.name}` : ''} ({t.all.count})</h3>
       <div className="stat-grid">
-        <div><div className="muted small">{L.kulDihaadiyan}</div><b className="num big-num">{fmtDihaadi(t.all.dihaadi)}</b>
+        <div><div className="muted small">{L.siteWorkingDays}</div><b className="num big-num">{fmtDihaadi(t.workingDays)}</b>
+          <div className="small muted">{L.membersDihaadiSum}: <b className="num">{fmtDihaadi(t.all.dihaadi)}</b></div>
           {t.all.otHours > 0 && <div className="small muted num">+{t.all.otHours} {L.otHours}</div>}</div>
         <div><div className="muted small">{L.kulRaqam}</div><b className="num">{fmtRs(t.all.earned)}</b></div>
         <div><div className="muted small">{L.kulDiyaGaya}</div><b className="num pos">{fmtRs(t.all.paid)}</b></div>
@@ -976,6 +982,10 @@ function LaborTotalsCard(c: Ctx) {
       </div>
       {line(L.mistri, t.mistri)}
       {line(L.mazdoorHelper, t.mazdoor)}
+      {c.site && siteWorkers(state, c.site.id).filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => {
+        const led = workerLedger(state, w.id, c.site!.id);
+        return <div key={w.id} className="small mt muted">{w.name} ({L[w.type]}): {L.kulDihaadiyan} <b className="num">{fmtDihaadi(led.dihaadi)}</b> · {fmtRs(led.earned)}</div>;
+      })}
     </div>
   );
 }
@@ -992,7 +1002,8 @@ function Home(c: Ctx) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const attRowsToday = state.attendance.filter(a => a.date === td && !a.voided && (!site || a.projectId === site.id));
+  const siteWorkerIds = new Set(site ? siteWorkers(state, site.id).map(w => w.id) : []);
+  const attRowsToday = state.attendance.filter(a => a.date === td && !a.voided && !!site && a.projectId === site.id && siteWorkerIds.has(a.workerId));
   const attToday = attRowsToday.filter(a => a.status !== 'absent').length;
   const fullToday = attRowsToday.filter(a => ['full', 'double', 'overtime'].includes(a.status)).length;
   const halfToday = attRowsToday.filter(a => ['half', 'fraction'].includes(a.status)).length;
@@ -1003,9 +1014,8 @@ function Home(c: Ctx) {
     + sum(state.expenses.filter(e => e.date === td && !e.voided && (!site || e.projectId === site.id)).map(e => e.amount));
   const toReceive = site ? Math.max(0, projectTotals(state, site).remaining)
     : sum(state.projects.map(p => Math.max(0, projectTotals(state, p).remaining)));
-  const toPay = sum(state.workers.filter(w => !site || w.projectId === site.id).map(w => Math.max(0, workerLedger(state, w.id).balance)));
+  const toPay = sum((site ? siteWorkers(state, site.id) : []).map(w => Math.max(0, workerLedger(state, w.id, site?.id).balance)));
   const overdue = state.installments.filter(i => !i.paid && i.dueDate < td && (!site || i.projectId === site.id));
-  const multi = multiSiteTotals(state);
   const reminders = dueReminders(state, td);
   const upcoming = state.installments.filter(i => !i.paid && i.dueDate >= td && (!site || i.projectId === site.id)).sort((a, b) => a.dueDate.localeCompare(b.dueDate));
   return (
@@ -1024,7 +1034,6 @@ function Home(c: Ctx) {
         <div className="today-date num">{new Date().toLocaleDateString(state.settings.lang === 'ur' ? 'ur-PK' : 'en-GB', { timeZone: PK_TZ, day: 'numeric', month: 'long', year: 'numeric' })}</div>
         <span className="chip chip-green">{L.pkDate}</span>
       </div>
-      <SiteSwitcher {...c} />
       <section className="hero">
         <div className="hero-label"><Icon name="hand" size={19} />{L.toReceive}</div>
         <div className="hero-amount">{fmtRs(toReceive)}</div>
@@ -1058,37 +1067,7 @@ function Home(c: Ctx) {
         <Icon name="check" size={26} />{L.sabHaazri}</button>
       {showSabHaazri && <SabHaazriPanel key={c.siteId} c={c} onDone={() => setShowSabHaazri(false)} />}
       <LaborTotalsCard {...c} />
-      {state.projects.length > 0 && <div className="card mb"><h3>{L.site} ({state.projects.length})</h3>
-        {state.projects.map(pr => { const ss = siteSummary(state, pr); return (
-          <button key={pr.id} type="button" className={'site-card' + (site?.id === pr.id ? ' active' : '')}
-            onClick={() => c.setSiteId(pr.id)}>
-            <span className="row wrap"><b className="grow">{pr.name}</b>
-              <span className="chip">{ss.owner?.name ?? ''}</span>
-              <span className="chip chip-blue">{ss.memberCount} {L.worker}</span>
-            <span className="chip">{pr.contractType === 'daily' ? `${L.contractDailyType} ${fmtRs(pr.ownerDailyRate ?? 0)}` : `${L.contractTotalType} ${fmtRs(pr.contractAmount)}`}</span></span>
-            <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{fmtRs(ss.remaining)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b></span>
-          </button>); })}
-      </div>}
-      <div className="card mb"><h3>{L.allSitesTotal} ({state.projects.length} {L.site})</h3>
-        <div className="stat-grid">
-          <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(multi.contractTotal)}</b></div>
-          <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(multi.received)}</b></div>
-          <div><div className="muted small">{L.remaining}</div><b className="num neg">{fmtRs(multi.remaining)}</b></div>
-          <div><div className="muted small">{L.labor}</div><b className="num">{fmtRs(multi.labor)}</b></div>
-          <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(multi.material)}</b></div>
-          <div><div className="muted small">{L.profit}</div><b className={'num ' + (multi.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(multi.profit)}</b></div>
-        </div>
-        {multi.rows.map(r => { const base = Math.max(1, r.labor + r.material + Math.max(0, r.profit)); return (
-          <div key={r.project.id} className="mt"><div className="row wrap"><b className="grow">{r.project.name}</b>
-            <span className={'chip ' + (r.profit >= 0 ? 'chip-green' : 'chip-red')}>{L.profit}: {fmtRs(r.profit)}</span></div>
-            <div className="donut-bar mt">
-              <div style={{ width: (r.labor / base * 100) + '%', background: 'var(--info)' }} />
-              <div style={{ width: (r.material / base * 100) + '%', background: 'var(--accent)' }} />
-              <div style={{ width: (Math.max(0, r.profit) / base * 100) + '%', background: 'var(--success)' }} />
-            </div>
-            <div className="small muted num">{L.labor}: {fmtRs(r.labor)} · {L.material}: {fmtRs(r.material)} · {L.remaining}: {fmtRs(r.remaining)}</div>
-          </div>); })}
-      </div>
+      {site && <div className="card mb"><MalikPaisayPanel c={c} project={site} /><MushtarkaPanel c={c} project={site} /></div>}
       {reminders.installments.length > 0 && (
         <div className="card mb" style={{ borderColor: 'var(--danger)' }}><h3><Icon name="bell" />{L.reminders}</h3>
           {reminders.installments.map(i => <p key={i.id}>
@@ -1112,15 +1091,6 @@ function Home(c: Ctx) {
           {upcoming.slice(0, 3).map(i => <p key={i.id}><span className="chip chip-blue">{L.upcoming}</span> {i.label} — <b className="num">{fmtRs(i.amount)}</b> · <span className="num">{i.dueDate}</span></p>)}
         </div>
       )}
-      <div className="card"><h3><Icon name="clock" />{L.recent}</h3>
-        {state.audit.slice(0, 8).map(a => (
-          <div key={a.id} className="activity-row">
-            <span className="activity-ico"><Icon name={a.action.includes('payment') ? 'wallet' : a.action.includes('attendance') ? 'check' : a.action.includes('message') ? 'chat' : 'file'} size={20} /></span>
-            <span className="grow">{a.detail || a.action}</span>
-            <span className="muted small num">{pkDateOf(a.at)}</span>
-          </div>))}
-        {!state.audit.length && <p className="muted">{L.empty}</p>}
-      </div>
     </div>
   );
 }
@@ -1292,7 +1262,7 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
 /** "Hatayi gayi" — every voided (removed) item in one place, with Restore. Nothing is hard-deleted. */
 function RemovedView(c: Ctx) {
   const { state, L, update } = c;
-  const items = removedItems(state);
+  const items = removedItems(state, c.site?.id);
   const restore = (item: ReturnType<typeof removedItems>[number]) => {
     const action = item.collection === 'attendance' ? 'attendance-void-undo' : (item.collection === 'workers' || item.collection === 'owners') ? 'person-restore' : 'void-undo';
     const setVoid = (s: AppState, v: boolean) => {
@@ -1361,7 +1331,7 @@ function removePerson(c: Ctx, personId: string, name: string, balance: number, a
  */
 function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId?: string; onDone: () => void }) {
   const { state, L, update } = c;
-  const daily = activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && !!c.site && w.projectId === c.site.id);
+  const daily = (c.site ? siteWorkers(state, c.site.id) : []).filter(w => w.kind === 'daily' && w.type !== 'supplier');
   const mistris = daily.filter(w => w.type === 'mistri');
   const mazdoors = daily.filter(w => w.type !== 'mistri');
   const shiftDay = (base: string, days: number) => { const d = new Date(base + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); return d.toISOString().slice(0, 10); };
@@ -1484,8 +1454,8 @@ function AttendanceView(c: Ctx) {
   const [editId, setEditId] = useState<string | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
   const [showBackfill, setShowBackfill] = useState(false);
-  const removedCount = removedItems(state).length;
-  const workers = activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && !!site && w.projectId === site.id);
+  const removedCount = removedItems(state, site?.id).length;
+  const workers = (site ? siteWorkers(state, site.id) : []).filter(w => w.kind === 'daily' && w.type !== 'supplier');
   const dayTotal = attendanceDayTotal(state, date, site?.id);
   const shift = (days: number) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); setDate(d.toISOString().slice(0, 10)); };
 
@@ -1534,7 +1504,7 @@ function AttendanceView(c: Ctx) {
   ];
   return (
     <div>
-      <h2 className="section-title"><Icon name="check" size={26} />{L.attendance}{site ? ` — ${site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {workers.length}</span></h2><SiteChips {...c} />
+      <h2 className="section-title"><Icon name="check" size={26} />{L.attendance}{site ? ` — ${site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {workers.length}</span></h2>
       <div className="date-bar">
         <button className="icon-btn" aria-label="previous day" onClick={() => shift(-1)}>‹</button>
         <input className="input num" type="date" style={{ maxWidth: 210 }} value={date} onChange={e => setDate(e.target.value)} />
@@ -1651,7 +1621,7 @@ function NaapForm(c: Ctx) {
       <p className="small muted">sq ft × Rs — {L.earned} {L.naap}</p>
       <div className="grid2">
         <div><label className="f">{L.worker}</label><select className="input" value={workerId} onChange={e => setWorkerId(e.target.value)}>
-          <option value="">—</option>{activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!c.site || w.projectId === c.site.id)).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+          <option value="">—</option>{(c.site ? siteWorkers(state, c.site.id) : []).filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
         <div><label className="f">{L.workDesc}</label><input className="input" value={desc} onChange={e => setDesc(e.target.value)} placeholder="Plaster / پلستر" /></div>
         <div><label className="f">{L.unit}</label><select className="input" value={unit} onChange={e => setUnit(e.target.value)}>
           {['sq ft', 'bricks', 'bags', 'kanal', 'ft', 'day'].map(u => <option key={u}>{u}</option>)}</select></div>
@@ -1712,7 +1682,7 @@ function Money(c: Ctx) {
 
   return (
     <div>
-      <h2 className="section-title"><Icon name="wallet" size={26} />{L.money}</h2><p className="page-sub">{site.name}</p><SiteChips {...c} />
+      <h2 className="section-title"><Icon name="wallet" size={26} />{L.money}</h2><p className="page-sub">{site.name}</p>
       <VoiceEntry {...c} />
       <div className="card mb">
         <div className="row wrap"><b className="grow">{owner?.name}</b><span className="chip">{L[site.status]}</span></div>
@@ -1725,7 +1695,7 @@ function Money(c: Ctx) {
           <div><div className="muted small">{L.variationsTotal}</div><b className="num">{fmtRs(tot.variations)}</b></div>
           <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(tot.contractTotal)}</b></div>
           <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(tot.received)}</b></div>
-          <div><div className="muted small">{L.remaining}</div><b className="num neg">{fmtRs(tot.remaining)}</b></div>
+          <div><div className="muted small">{L.baqayaLena}</div><b className="num neg">{remainingText(L, tot)}</b></div>
           <div><div className="muted small">{L.labor}</div><b className="num">{fmtRs(tot.labor)}</b></div>
           <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(tot.material)}</b></div>
           <div><div className="muted small">{L.profit}</div><b className={'num ' + (tot.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(tot.profit)}</b></div>
@@ -1742,7 +1712,7 @@ function Money(c: Ctx) {
         <label className="f">{L.worker} / {L.supplier}</label>
         <select className="input" value={wpWorker} onChange={e => setWpWorker(e.target.value)}>
           <option value="">—</option>
-          {activeWorkers(state).filter(w => w.projectId === site.id).map(w => <option key={w.id} value={w.id}>{w.name} ({L[w.type]}) — {L.balance} {fmtRs(workerLedger(state, w.id).balance)}</option>)}
+          {siteWorkers(state, site.id).map(w => <option key={w.id} value={w.id}>{w.name} ({L[w.type]}) — {L.balance} {fmtRs(workerLedger(state, w.id).balance)}</option>)}
         </select>
         {wpLed && <p className="small">{L.earned}: <b className="num">{fmtRs(wpLed.earned)}</b> · {L.paid}: <b className="num">{fmtRs(wpLed.paid)}</b> · {L.balance}: <b className={'num ' + (wpLed.balance < 0 ? 'neg' : 'pos')}>{fmtRs(wpLed.balance)}</b>
           {wpLed.balance < 0 && <span className="chip chip-red"> {L.advanceGiven}: {fmtRs(-wpLed.balance)}</span>}</p>}
@@ -1785,7 +1755,7 @@ function Money(c: Ctx) {
             {EXPENSE_CATEGORIES.map(x => <option key={x} value={x}>{catLabel(x, state.settings.lang)}</option>)}</select></div>
           <div><label className="f">{L.amount}</label><input className="input num" inputMode="numeric" value={expAmt} onChange={e => setExpAmt(e.target.value)} /></div>
           <div><label className="f">{L.supplier}</label><select className="input" value={expSupplier} onChange={e => setExpSupplier(e.target.value)}>
-            <option value="">—</option>{activeWorkers(state).filter(w => w.type === 'supplier' && w.projectId === site.id).map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
+            <option value="">—</option>{siteWorkers(state, site.id).filter(w => w.type === 'supplier').map(w => <option key={w.id} value={w.id}>{w.name}</option>)}</select></div>
           <div><label className="f">{L.date}</label><input className="input num" type="date" value={expDate} onChange={e => setExpDate(e.target.value)} /></div>
           <div><label className="f">{L.note}</label><input className="input" value={expNote} onChange={e => setExpNote(e.target.value)} /></div>
           <div><label className="f">{L.photo}</label><input className="input" type="file" accept="image/*" onChange={e => readPhoto(e.target.files?.[0], expPhotoRef)} /></div>
@@ -1804,7 +1774,7 @@ function Money(c: Ctx) {
             </div>
           ))}
         </div>
-        {activeWorkers(state).filter(w => w.type === 'supplier' && w.projectId === site.id).map(w => { const led = workerLedger(state, w.id); return (
+        {siteWorkers(state, site.id).filter(w => w.type === 'supplier').map(w => { const led = workerLedger(state, w.id); return (
           <p key={w.id} className="small">{w.name}: {L.bought} <b className="num">{fmtRs(led.earned)}</b> · {L.paid} <b className="num">{fmtRs(led.paid)}</b> · {L.remaining} <b className="num neg">{fmtRs(led.balance)}</b></p>); })}
       </div>
 
@@ -1852,7 +1822,7 @@ function VoiceEntry(c: Ctx) {
   const recRef = useRef<{ stop: () => void } | null>(null);
   const people = [
     ...activeOwners(state).filter(o => !site || o.id === site.ownerId).map(o => ({ id: o.id, name: o.name, isOwner: true })),
-    ...activeWorkers(state).filter(w => !site || w.projectId === site.id).map(w => ({ id: w.id, name: w.name, isOwner: false })),
+    ...(site ? siteWorkers(state, site.id) : []).map(w => ({ id: w.id, name: w.name, isOwner: false })),
   ];
   const parse = (txt: string) => {
     const d = parseVoiceEntry(txt, people);
@@ -2038,6 +2008,7 @@ function People(c: Ctx) {
   const [moveTarget, setMoveTarget] = useState<Record<string, string>>({});
   const [name, setName] = useState(''); const [phone, setPhone] = useState('');
   const dupWorker = show === 'worker' && name.trim() ? findDuplicateWorker(state, name, phone) : undefined;
+  const malikDup = show === 'worker' && name.trim() && (workerSite || c.siteId) ? malikNameMatch(state, workerSite || c.siteId, name, phone) : undefined;
   const dupGroups = duplicateWorkerGroups(state);
   const [address, setAddress] = useState(''); const [msgLang, setMsgLang] = useState<MsgLang>('roman');
   const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
@@ -2087,6 +2058,7 @@ function People(c: Ctx) {
             <label className="f">{L.memberSite}</label><select className="input" value={workerSite || c.siteId} onChange={e => setWorkerSite(e.target.value)}>
               <option value="">{L.pickSiteFirst}</option>
               {state.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+            {malikDup && <p><span className="chip chip-red">⚠ {L.malikNotWorker}: {malikDup.name}</span></p>}
             {dupWorker && <p><span className="chip chip-red">⚠ {L.duplicateMember}: {dupWorker.name} · <span className="num">{dupWorker.phone}</span> — {state.projects.find(pr => pr.id === dupWorker.projectId)?.name}</span>{' '}
               <button type="button" className="btn btn-sm" onClick={() => { c.setSiteId(dupWorker.projectId); c.setLedgerPerson(dupWorker.id); }}>{L.duplicateOpen}</button></p>}
             {wType !== 'supplier' && <><label className="f">{L.type}</label><select className="input" value={kind} onChange={e => setKind(e.target.value as typeof kind)}>
@@ -2099,7 +2071,7 @@ function People(c: Ctx) {
               <label className="f">{L.workDesc}</label><input className="input" value={contractDesc} onChange={e => setContractDesc(e.target.value)} /></>}
           </>}
           <div className="row wrap mt">
-            <button className="btn btn-primary" disabled={!name.trim() || (show === 'worker' && (!(workerSite || c.siteId) || !!dupWorker))} onClick={() => {
+            <button className="btn btn-primary" disabled={!name.trim() || (show === 'worker' && (!(workerSite || c.siteId) || !!dupWorker || !!malikDup))} onClick={() => {
               if (show === 'owner') update(s => s.owners.push({ id: uid(), name, phone, address, notes, lang: msgLang }), 'add-owner', name);
               else if (show === 'site') { const id = uid(); update(s => { let oid = siteOwner; if (!oid) { oid = uid(); s.owners.push({ id: oid, name: name.trim(), phone: '', address: '', notes: '', lang: 'roman' }); } s.projects.push({ id, name: name.trim(), ownerId: oid, contractAmount: siteContractType === 'total' ? num(siteAmount) : 0, contractType: siteContractType, ownerDailyRate: siteContractType === 'daily' ? num(siteDailyRate) : undefined, startDate, status: siteStatus, notes }); }, 'add-site', name); c.setSiteId(id); }
               else update(s => {
@@ -2114,7 +2086,7 @@ function People(c: Ctx) {
           </div>
         </div>
       )}
-      <SiteChips {...c} />
+      
       {dupGroups.length > 0 && <div className="card mb" style={{ borderColor: 'var(--danger)' }}>
         <p><span className="chip chip-red">⚠ {L.duplicateMember} ({dupGroups.reduce((n, g) => n + g.length - 1, 0)})</span></p>
         {dupGroups.map(g => <p key={g[0].id} className="small">{g[0].name} · <span className="num">{g[0].phone}</span> — {g.length}×</p>)}
@@ -2131,16 +2103,17 @@ function People(c: Ctx) {
             <div className="small muted">{L.totalContract}: <b className="num">{fmtRs(sum(tot.map(x => x.contractTotal)))}</b></div>
             <div className="person-pay">
               <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.received)))}</div></div>
-              <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
+              <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{tot.length === 1 ? remainingText(L, tot[0]) : fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
             </div></div>
           <span className="row wrap person-actions"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button>
           {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, o.id, o.name, sum(tot.map(x => x.remaining)))}>✕ {L.removePerson}</button>}</span></div>;
       })}
-      <h3>{L.worker} / {L.supplier}{c.site ? ` — ${c.site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {activeWorkers(state).filter(w => !!c.site && w.projectId === c.site.id).length}</span></h3>
+      <h3>{L.worker} / {L.supplier}{c.site ? ` — ${c.site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {c.site ? siteWorkers(state, c.site.id).length : 0}</span></h3>
       {activeWorkers(state).filter(w => !!c.site && w.projectId === c.site.id).map(w => { const led = workerLedger(state, w.id); return (
         <div key={w.id} className="card mb person-card"><Avatar name={w.name} />
           <div className="grow person-main"><b className="person-name" title={w.name}>{w.name}</b> <span className="chip">{L[w.type]}</span>
             {w.kind === 'contract' && <span className="chip chip-blue">{L.contractWorker}</span>}
+            {isMalikWorker(state, w) && <span className="chip chip-red">⚠ {L.malikNotWorker}</span>}
             {!w.phone && <span className="chip chip-amber"><Icon name="alert" size={15} />{L.noNumber}</span>}
             <div className="small muted person-sub">{w.kind === 'contract' ? `${L.agreedTotal}: ${fmtRs(w.contractTotal ?? 0)}` : w.type !== 'supplier' ? `${L.dailyRate}: ${fmtRs(w.dailyRate)}` : ''} · {state.projects.find(p => p.id === w.projectId)?.name}</div>
             <div className="person-pay">
@@ -2278,11 +2251,11 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
         {owner && (() => { const tot = state.projects.filter(p => p.ownerId === owner.id).map(p => projectTotals(state, p)); return <>
           <div className="pay-boxes mt">
             <div className="pay-box pay-box-paid"><div className="pay-label">{L.received}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.received)))}</div></div>
-            <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
+            <div className="pay-box pay-box-due"><div className="pay-label">{L.baqayaLena}</div><div className="pay-amt num">{tot.length === 1 ? remainingText(L, tot[0]) : fmtRs(sum(tot.map(x => x.remaining)))}</div></div>
           </div>
           <p className="kamai-line">{L.totalContract}: <b className="num">{fmtRs(sum(tot.map(x => x.contractTotal)))}</b></p>
           {state.projects.filter(p => p.ownerId === owner.id).map(p => { const pt = projectTotals(state, p); return (
-            <p key={p.id} className="small">{p.name}: {L.totalContract} <b className="num">{fmtRs(pt.contractTotal)}</b> · {L.received} <b className="num pos">{fmtRs(pt.received)}</b> · {L.remaining} <b className="num neg">{fmtRs(pt.remaining)}</b></p>); })}
+            <p key={p.id} className="small">{p.name}: {L.totalContract} <b className="num">{fmtRs(pt.contractTotal)}</b> · {L.received} <b className="num pos">{fmtRs(pt.received)}</b> · {L.baqayaLena} <b className="num neg">{remainingText(L, pt)}</b></p>); })}
         </>; })()}
         <div className="row wrap mt">
           {msg?.phone && <a className="btn btn-primary" style={{ textDecoration: 'none' }} target="_blank" rel="noreferrer" href={waLink(msg.phone, msg.text)}><Icon name="chat" />WhatsApp {L.statement}</a>}
@@ -2399,7 +2372,7 @@ function SendQueue(c: Ctx) {
   const [apiBusy, setApiBusy] = useState(false);
   const [picked, setPicked] = useState<Record<string, boolean>>({});
   const [queue, setQueue] = useState<QueueItem[]>([]);
-  const allPeople = [...activeOwners(state).filter(o => !site || o.id === site.ownerId).map(o => o.id), ...activeWorkers(state).filter(w => !site || w.projectId === site.id).map(w => w.id)];
+  const allPeople = [...activeOwners(state).filter(o => !!site && o.id === site.ownerId).map(o => o.id), ...(site ? siteWorkers(state, site.id) : []).map(w => w.id)];
   const generate = () => {
     const td = today(); let ids: string[] = [];
     if (mode === 'today') {
@@ -2442,7 +2415,7 @@ function SendQueue(c: Ctx) {
   };
   return (
     <div>
-      <h2 className="section-title"><Icon name="chat" size={26} />{L.sendAll}{site ? ` — ${site.name}` : ''}</h2><SiteChips {...c} />
+      <h2 className="section-title"><Icon name="chat" size={26} />{L.sendAll}{site ? ` — ${site.name}` : ''}</h2>
       <p className="small muted send-intro">WhatsApp wa.me — har shakhs ko sirf us ka apna hisaab. / Each person gets only their own account.</p>
       <div className="row wrap mb">
         {([['today', L.todayEntries], ['monthly', L.monthlyAll], ['due', L.onlyDue], ['reminders', L.reminders], ['manual', L.manualPick]] as const).map(([m, label]) => (
@@ -2660,7 +2633,7 @@ function BudgetView(c: Ctx) {
   const { state, L, update } = c;
   return (
     <div className="card mb"><h3><Icon name="chart" />{L.budget} vs {L.actual} · {L.retention}</h3>
-      {state.projects.map(p => { const b = budgetVsActual(state, p); const ret = retentionFor(state, p); return (
+      {(c.site ? [c.site] : []).map(p => { const b = budgetVsActual(state, p); const ret = retentionFor(state, p); return (
         <div key={p.id} className="mb">
           <b>{p.name}</b>
           {b.hasBudget && b.total.overrun && <span className="chip chip-red"> ⚠ {L.overrunAlert}</span>}
@@ -2754,24 +2727,23 @@ function Report(c: Ctx) {
   const exportCsv = () => {
     const rows: (string | number)[][] = [['Theke Daar Khata export', today()], [],
       ['Site', 'Owner', 'Contract', 'Variations', 'Total', 'Received', 'Remaining', 'Labor', 'Material', 'Profit']];
-    state.projects.forEach(p => { const tot = projectTotals(state, p); const o = state.owners.find(x => x.id === p.ownerId);
+    (site ? [site] : []).forEach(p => { const tot = projectTotals(state, p); const o = state.owners.find(x => x.id === p.ownerId);
       rows.push([p.name, o?.name ?? '', tot.contractTotal - tot.variations, tot.variations, tot.contractTotal, tot.received, tot.remaining, tot.labor, tot.material, tot.profit]); });
     rows.push([], ['Person', 'Type', 'Dihaadiyan (days)', 'Earned/Bought', 'Paid', 'Balance', 'Full days', 'Half days']);
-    state.workers.filter(w => !site || w.projectId === site.id).forEach(w => { const led = workerLedger(state, w.id); rows.push([w.name, w.type, led.dihaadi, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
+    (site ? siteWorkers(state, site.id) : []).forEach(w => { const led = workerLedger(state, w.id, site?.id); rows.push([w.name, w.type, led.dihaadi, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
     const lt = laborTotals(state, site?.id);
     rows.push(['Mazdoor+Mistri Total', '', lt.all.dihaadi, lt.all.earned, lt.all.paid, lt.all.baqaya, '', '']);
     rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Badli (substitute)', 'Rate used', 'Amount']);
-    state.attendance.filter(a => !a.voided && (!site || a.projectId === site.id)).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.substituteName ?? '', a.rateUsed, a.amount]));
+    state.attendance.filter(a => !a.voided && !!site && a.projectId === site.id && siteWorkers(state, site.id).some(w => w.id === a.workerId)).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.substituteName ?? '', a.rateUsed, a.amount]));
     download('theke-daar-khata.csv', '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
   };
   const [month, setMonth] = useState(today().slice(0, 7));
   const mr = monthlyReport(state, month, site?.id);
   const monthLabor = mr.labor; const monthIn = mr.cashIn; const monthOut = mr.cashOut;
-  const multi = multiSiteTotals(state);
-  const maxBar = Math.max(1, ...state.projects.map(p => projectTotals(state, p).contractTotal));
+  const maxBar = Math.max(1, site ? projectTotals(state, site).contractTotal : 1);
   return (
     <div>
-      <h2 className="section-title"><Icon name="chart" size={26} />{L.report}{site ? ` — ${site.name}` : ''}</h2><SiteChips {...c} />
+      <h2 className="section-title"><Icon name="chart" size={26} />{L.report}{site ? ` — ${site.name}` : ''}</h2>
       <div className="row wrap mb"><label className="f" style={{ margin: 0 }}>{L.month}</label>
         <input className="input num" type="month" style={{ maxWidth: 220 }} value={month} onChange={e => setMonth(e.target.value)} />
         <button className="btn btn-sm" onClick={() => c.setTab('quotation')}><Icon name="file" size={19} />{L.quotation}</button></div>
@@ -2788,17 +2760,6 @@ function Report(c: Ctx) {
             <div key={cat} className="row wrap"><span className="grow">{catLabel(cat, state.settings.lang)}</span><b className="num">{fmtRs(mr.byCategory[cat])}</b></div>))}
         </div>
       )}
-      <div className="card mb"><h3>{L.allSitesTotal}</h3>
-        <div className="stat-grid">
-          <div><div className="muted small">{L.totalContract}</div><b className="num">{fmtRs(multi.contractTotal)}</b></div>
-          <div><div className="muted small">{L.received}</div><b className="num pos">{fmtRs(multi.received)}</b></div>
-          <div><div className="muted small">{L.remaining}</div><b className="num neg">{fmtRs(multi.remaining)}</b></div>
-          <div><div className="muted small">{L.labor}</div><b className="num">{fmtRs(multi.labor)}</b></div>
-          <div><div className="muted small">{L.material}</div><b className="num">{fmtRs(multi.material)}</b></div>
-          <div><div className="muted small">{L.profit}</div><b className={'num ' + (multi.profit >= 0 ? 'pos' : 'neg')}>{fmtRs(multi.profit)}</b></div>
-          <div><div className="muted small">{L.toPay}</div><b className="num neg">{fmtRs(multi.toPay)}</b></div>
-        </div>
-      </div>
       <LaborTotalsCard {...c} />
       {site && <div className="card mb"><h3><Icon name="box" />{L.mushtarka} — {site.name}</h3>
         <p className="small muted">{L.mushtarkaHint}</p>
@@ -2810,12 +2771,12 @@ function Report(c: Ctx) {
         <div className="day-total"><b className="grow">{L.mushtarkaTotal}</b><span className="big-num num">{fmtRs(sharedExpenseTotal(state, site.id))}</span></div>
       </div>}
       <div className="card mb"><h3>{L.site} — {L.profit}</h3>
-        {state.projects.map(p => { const tot = projectTotals(state, p); return (
+        {(site ? [site] : []).map(p => { const tot = projectTotals(state, p); return (
           <div key={p.id} className="mb"><div className="row wrap"><b className="grow">{p.name}</b>
             <span className="num">{fmtRs(tot.received)} / {fmtRs(tot.contractTotal)}</span>
             <span className={'chip ' + (tot.profit >= 0 ? 'chip-green' : 'chip-red')}>{L.profit}: {fmtRs(tot.profit)}</span></div>
             <div className="progress mt"><div style={{ width: Math.min(100, tot.contractTotal / maxBar * 100) + '%', background: 'var(--accent)' }} /></div>
-            <div className="small muted num">{L.labor}: {fmtRs(tot.labor)} · {L.material}: {fmtRs(tot.material)} · {L.remaining}: {fmtRs(tot.remaining)}</div>
+            <div className="small muted num">{L.labor}: {fmtRs(tot.labor)} · {L.material}: {fmtRs(tot.material)} · {L.baqayaLena}: {remainingText(L, tot)}</div>
           </div>); })}
         {!state.projects.length && <p className="muted">{L.empty}</p>}
       </div>
@@ -2830,7 +2791,7 @@ function Report(c: Ctx) {
             return <tr key={o.id}><td>{o.name} ({L.owner})</td><td className="num">—</td><td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id && (!site || p.id === site.id)).map(p => projectTotals(state, p).contractTotal)))}</td>
               <td className="num">{fmtRs(sum(state.projects.filter(p => p.ownerId === o.id && (!site || p.id === site.id)).map(p => projectTotals(state, p).received)))}</td>
               <td className="num neg"><b>{fmtRs(rem)}</b></td></tr>; })}
-          {state.workers.filter(w => !site || w.projectId === site.id).map(w => { const led = workerLedger(state, w.id);
+          {(site ? siteWorkers(state, site.id) : []).map(w => { const led = workerLedger(state, w.id, site?.id);
             return <tr key={w.id}><td>{w.name} ({L[w.type]})</td><td className="num">{w.kind === 'daily' && w.type !== 'supplier' ? fmtDihaadi(led.dihaadi) : '—'}</td><td className="num">{fmtRs(led.earned)}</td>
               <td className="num">{fmtRs(led.paid)}</td><td className={'num ' + (led.balance < 0 ? 'neg' : 'pos')}><b>{fmtRs(led.balance)}</b>
               {led.balance < 0 && <span className="chip chip-red">{L.advanceGiven}</span>}</td></tr>; })}
@@ -2843,9 +2804,9 @@ function Report(c: Ctx) {
             <table><tr><td>${L.cashIn}</td><td>${fmtRs(monthIn)}</td></tr><tr><td>${L.cashOut}</td><td>${fmtRs(monthOut)}</td></tr>
             <tr><td>${L.labor}</td><td>${fmtRs(monthLabor)}</td></tr><tr><td>${L.material}</td><td>${fmtRs(mr.material)}</td></tr>
             <tr><td><b>${L.net}</b></td><td class="big">${fmtRs(mr.net)}</td></tr></table>
-            <h2>${L.allSitesTotal}</h2><table>${state.projects.map(p2 => { const t2 = projectTotals(state, p2);
+            <h2>${escHtml(site?.name ?? '')}</h2><table>${(site ? [site] : []).map(p2 => { const t2 = projectTotals(state, p2);
               return `<tr><td>${escHtml(p2.name)}</td><td>${fmtRs(t2.contractTotal)}</td><td>${fmtRs(t2.received)}</td><td>${fmtRs(t2.remaining)}</td><td>${fmtRs(t2.profit)}</td></tr>`; }).join('')}</table>
-            <h2>${L.whoOwes}</h2><table>${state.workers.filter(w2 => !site || w2.projectId === site.id).map(w2 => { const l2 = workerLedger(state, w2.id);
+            <h2>${L.whoOwes}</h2><table>${(site ? siteWorkers(state, site.id) : []).map(w2 => { const l2 = workerLedger(state, w2.id, site?.id);
               return `<tr><td>${escHtml(w2.name)}</td><td>${fmtRs(l2.earned)}</td><td>${fmtRs(l2.paid)}</td><td>${fmtRs(l2.balance)}</td></tr>`; }).join('')}</table>`)}><Icon name="file" />PDF {L.report}</button>
           <button className="btn" onClick={() => c.setTab('send')}><Icon name="chat" />{L.sendAll}</button>
         </div>

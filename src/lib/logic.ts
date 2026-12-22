@@ -183,6 +183,39 @@ export const activeWorkers = (state: AppState) => state.workers.filter(w => !w.a
 export const activeOwners = (state: AppState) => state.owners.filter(o => !o.archived);
 
 /**
+ * Malik kabhi worker nahi (v1.7.9, user screenshot): site ke malik ka
+ * naam agar galti se worker record mein bhi aa gaya ho (masalan site
+ * banate waqt malik auto-create hua aur phir wohi naam member mein bhi
+ * add ho gaya) to woh record worker count, haazri list aur
+ * Mazdoor+Mistri totals/dihaadiyon mein KABHI count nahi hoga — malik
+ * sirf malik hai. Pehchan: usi site ke malik se naam mile aur mobile
+ * ya to mile ya kisi ek taraf khali ho. Agar worker ka mobile malik se
+ * ALAG hai to woh alag banda hai (ek naam ke do log), count hoga.
+ * Record delete/archive nahi hota — khata mehfooz rehta hai, sirf
+ * worker wali ginati se bahar rehta hai.
+ */
+export function isMalikWorker(state: AppState, w: Worker): boolean {
+  const project = state.projects.find(p => p.id === w.projectId);
+  if (!project) return false;
+  const owner = state.owners.find(o => o.id === project.ownerId);
+  if (!owner) return false;
+  if (normalizePersonName(owner.name) !== normalizePersonName(w.name)) return false;
+  const op = normalizePhone(owner.phone), wp = normalizePhone(w.phone);
+  return !op || !wp || op === wp;
+}
+/** Is site ke asal worker (supplier shamil, malik-record shamil NAHI). */
+export const siteWorkers = (state: AppState, projectId: string) =>
+  activeWorkers(state).filter(w => w.projectId === projectId && !isMalikWorker(state, w));
+/** Naya member add karte waqt: yeh naam is site ke malik ka hai? */
+export function malikNameMatch(state: AppState, projectId: string, name: string, phone: string) {
+  const project = state.projects.find(p => p.id === projectId);
+  const owner = project ? state.owners.find(o => o.id === project.ownerId) : undefined;
+  if (!owner || normalizePersonName(owner.name) !== normalizePersonName(name)) return undefined;
+  const op = normalizePhone(owner.phone), wp = normalizePhone(phone);
+  return (!op || !wp || op === wp) ? owner : undefined;
+}
+
+/**
  * Dihaadi (day-wage) count of ONE attendance record: Full/Overtime = 1,
  * Half = ½, Fraction = that fraction, Double shift = 2.
  * Absent = 0; Leave/Holiday/Weekly-off count only when that day is PAID
@@ -214,6 +247,26 @@ export function fmtDihaadi(n: number): string {
   return (Math.round(n * 100) / 100).toString();
 }
 
+/**
+ * Site par kaam ke kul din (v1.7.9, user confirm: "site par jitne din
+ * kaam hua woh total ho") — sab members ki dihaadiyon ka JOD nahi.
+ * Har tareekh ek dafa: us din jis member ki sab se zyada haazri lagi
+ * (full=1, half=½), wohi us din ka hisaab, zyada se zyada 1. Yani
+ * 5 bande ek din aayein to 1 din; sirf aadha din kaam ho to ½ din.
+ * Malik/duplicate/doosri site/void/absent shamil nahi.
+ */
+export function siteWorkingDays(state: AppState, projectId: string): number {
+  const ids = new Set(siteWorkers(state, projectId)
+    .filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => w.id));
+  const byDate = new Map<string, number>();
+  for (const a of state.attendance) {
+    if (a.projectId !== projectId || a.voided || !ids.has(a.workerId)) continue;
+    const d = Math.min(1, dihaadiOf(a, state.settings.payRules));
+    if (d > 0) byDate.set(a.date, Math.max(byDate.get(a.date) ?? 0, d));
+  }
+  return sum([...byDate.values()]);
+}
+
 export interface LaborTotal { dihaadi: number; earned: number; paid: number; baqaya: number; otHours: number; count: number }
 /**
  * Dashboard/Report totals: ALL active daily-wage mistri + mazdoor/helper.
@@ -222,13 +275,14 @@ export interface LaborTotal { dihaadi: number; earned: number; paid: number; baq
  * Removed (archived) people, suppliers, contract workers and voided
  * attendance/payments are NEVER included.
  */
-export function laborTotals(state: AppState, projectId?: string): { all: LaborTotal; mistri: LaborTotal; mazdoor: LaborTotal } {
+export function laborTotals(state: AppState, projectId?: string): { all: LaborTotal; mistri: LaborTotal; mazdoor: LaborTotal; workingDays: number } {
   const mk = (): LaborTotal => ({ dihaadi: 0, earned: 0, paid: 0, baqaya: 0, otHours: 0, count: 0 });
   const mistri = mk(); const mazdoor = mk();
   for (const w of activeWorkers(state)) {
     if (projectId && w.projectId !== projectId) continue; // sirf is makan ke member
     if (w.kind !== 'daily' || w.type === 'supplier') continue;
-    const led = workerLedger(state, w.id);
+    if (isMalikWorker(state, w)) continue; // malik kabhi worker/dihaadi mein count nahi
+    const led = workerLedger(state, w.id, projectId);
     const t = w.type === 'mistri' ? mistri : mazdoor;
     t.dihaadi += led.dihaadi; t.earned += led.earned; t.paid += led.paid;
     t.baqaya += led.balance; t.otHours += led.overtimeHours; t.count += 1;
@@ -238,7 +292,7 @@ export function laborTotals(state: AppState, projectId?: string): { all: LaborTo
     paid: mistri.paid + mazdoor.paid, baqaya: mistri.baqaya + mazdoor.baqaya,
     otHours: mistri.otHours + mazdoor.otHours, count: mistri.count + mazdoor.count,
   };
-  return { all, mistri, mazdoor };
+  return { all, mistri, mazdoor, workingDays: projectId ? siteWorkingDays(state, projectId) : 0 };
 }
 
 /** Advance already recovered through approved pay runs (oldest-first recovery). */
@@ -248,10 +302,13 @@ export function advanceRecoveredTotal(state: AppState, workerId: string): number
 }
 
 /** Worker ledger, calculated from records only. Void payments excluded. */
-export function workerLedger(state: AppState, workerId: string) {
+export function workerLedger(state: AppState, workerId: string, projectId?: string) {
   const w = state.workers.find(x => x.id === workerId);
-  const atts = state.attendance.filter(a => a.workerId === workerId && !a.voided);
-  const pays = state.workerPayments.filter(p => p.workerId === workerId && !p.voided);
+  // Site scope diya ho to sirf usi site ke record — doosri site ka
+  // hisaab is site ke totals mein kabhi mix nahi hota.
+  const inSite = (pid: string) => !projectId || pid === projectId;
+  const atts = state.attendance.filter(a => a.workerId === workerId && !a.voided && inSite(a.projectId));
+  const pays = state.workerPayments.filter(p => p.workerId === workerId && !p.voided && inSite(p.projectId));
   const fullDays = atts.filter(a => a.status === 'full' || a.status === 'overtime').length;
   const halfDays = atts.filter(a => a.status === 'half').length;
   const absentDays = atts.filter(a => a.status === 'absent').length;
@@ -259,12 +316,12 @@ export function workerLedger(state: AppState, workerId: string) {
   const holidayDays = atts.filter(a => a.status === 'holiday').length;
   const weeklyOffDays = atts.filter(a => a.status === 'weeklyoff').length;
   const doubleDays = atts.filter(a => a.status === 'double').length;
-  const naapEarned = sum((state.naapEntries ?? []).filter(n => n.workerId === workerId && !n.voided).map(n => n.amount));
+  const naapEarned = sum((state.naapEntries ?? []).filter(n => n.workerId === workerId && !n.voided && inSite(n.projectId)).map(n => n.amount));
   const dihaadi = sum(atts.map(a => dihaadiOf(a, state.settings.payRules)));
   const overtimeHours = sum(atts.filter(a => a.status === 'overtime').map(a => a.overtimeHours ?? 0));
   let earned: number;
   if (w?.kind === 'contract') earned = w.contractTotal ?? 0;
-  else if (w?.type === 'supplier') earned = sum(state.expenses.filter(e => e.supplierId === workerId && !e.voided).map(e => e.amount));
+  else if (w?.type === 'supplier') earned = sum(state.expenses.filter(e => e.supplierId === workerId && !e.voided && inSite(e.projectId)).map(e => e.amount));
   else earned = sum(atts.map(a => a.amount)) + naapEarned;
   const paid = sum(pays.map(p => p.amount));
   const advance = sum(pays.filter(p => p.type === 'advance').map(p => p.amount));
@@ -370,45 +427,46 @@ export interface RemovedItem {
   id: string; date: string; person: string; label: string; detail: string; amount: number; voidedAt?: string;
 }
 /** Everything ever voided (removed) — attendance, payments, expenses, variations, quotations. Never hard-deleted. */
-export function removedItems(state: AppState): RemovedItem[] {
+export function removedItems(state: AppState, projectId?: string): RemovedItem[] {
+  const inSite = (pid?: string) => !projectId || pid === projectId;
   const nameOf = (workerId?: string, ownerId?: string) =>
     state.workers.find(w => w.id === workerId)?.name ?? state.owners.find(o => o.id === ownerId)?.name ?? '';
   const voidedAt = (person: string, date: string) =>
     state.audit.find(a => a.action.includes('void') && a.detail.includes(person) && a.detail.includes(date))?.at;
   const items: RemovedItem[] = [];
-  for (const a of state.attendance.filter(x => x.voided)) {
+  for (const a of state.attendance.filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(a.workerId);
     items.push({ collection: 'attendance', id: a.id, date: a.date, person, label: a.status, detail: [a.substituteName ? `Badli: ${a.substituteName}` : '', a.note ?? ''].filter(Boolean).join(' · '), amount: a.amount, voidedAt: voidedAt(person, a.date) });
   }
-  for (const p of state.workerPayments.filter(x => x.voided)) {
+  for (const p of state.workerPayments.filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(p.workerId);
     items.push({ collection: 'workerPayments', id: p.id, date: p.date, person, label: p.type, detail: p.note ?? '', amount: p.amount, voidedAt: voidedAt(person, p.date) });
   }
-  for (const p of state.ownerPayments.filter(x => x.voided)) {
+  for (const p of state.ownerPayments.filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(undefined, p.ownerId);
     items.push({ collection: 'ownerPayments', id: p.id, date: p.date, person, label: p.method, detail: p.note ?? '', amount: p.amount, voidedAt: voidedAt(person, p.date) });
   }
-  for (const e of state.expenses.filter(x => x.voided)) {
+  for (const e of state.expenses.filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(e.supplierId);
     items.push({ collection: 'expenses', id: e.id, date: e.date, person, label: e.category, detail: e.note ?? '', amount: e.amount, voidedAt: voidedAt(person, e.date) });
   }
-  for (const v of state.variations.filter(x => x.voided)) {
+  for (const v of state.variations.filter(x => x.voided && inSite(x.projectId))) {
     items.push({ collection: 'variations', id: v.id, date: v.date, person: '', label: v.description, detail: '', amount: v.amount, voidedAt: voidedAt('', v.date) });
   }
-  for (const q of state.quotations.filter(x => x.voided)) {
+  for (const q of state.quotations.filter(x => x.voided && !projectId)) {
     items.push({ collection: 'quotations', id: q.id, date: q.date, person: q.clientName, label: q.siteName, detail: q.notes ?? '', amount: 0, voidedAt: voidedAt(q.clientName, q.date) });
   }
-  for (const n of (state.naapEntries ?? []).filter(x => x.voided)) {
+  for (const n of (state.naapEntries ?? []).filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(n.workerId);
     items.push({ collection: 'naapEntries', id: n.id, date: n.date, person, label: 'Naap', detail: `${n.description} — ${n.qty} ${n.unit} × Rs ${n.unitRate}`, amount: n.amount, voidedAt: voidedAt(person, n.date) });
   }
-  for (const e of (state.stockEntries ?? []).filter(x => x.voided)) {
+  for (const e of (state.stockEntries ?? []).filter(x => x.voided && inSite(x.projectId))) {
     items.push({ collection: 'stockEntries', id: e.id, date: e.date, person: '', label: e.item, detail: `${e.direction === 'in' ? 'In' : 'Out'} ${e.qty} ${e.unit}`, amount: e.qty * e.unitRate, voidedAt: voidedAt(e.item, e.date) });
   }
-  for (const w of state.workers.filter(x => x.archived)) {
+  for (const w of state.workers.filter(x => x.archived && inSite(x.projectId))) {
     items.push({ collection: 'workers', id: w.id, date: w.archivedAt ? pkDateOf(w.archivedAt) : '', person: w.name, label: w.type, detail: '', amount: workerLedger(state, w.id).balance, voidedAt: w.archivedAt });
   }
-  for (const o of state.owners.filter(x => x.archived)) {
+  for (const o of state.owners.filter(x => x.archived && (!projectId || state.projects.some(pr => pr.id === projectId && pr.ownerId === x.id)))) {
     const remaining = sum(state.projects.filter(pr => pr.ownerId === o.id).map(pr => projectTotals(state, pr).remaining));
     items.push({ collection: 'owners', id: o.id, date: o.archivedAt ? pkDateOf(o.archivedAt) : '', person: o.name, label: 'owner', detail: '', amount: remaining, voidedAt: o.archivedAt });
   }
@@ -564,7 +622,7 @@ export interface BatchAttPlan {
 
 /** Everyone who can appear in the one-click list: active daily mistri + mazdoor/helper. */
 export const batchAttendanceWorkers = (state: AppState, projectId?: string) =>
-  activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
+  activeWorkers(state).filter(w => w.kind === 'daily' && w.type !== 'supplier' && !isMalikWorker(state, w) && (!projectId || w.projectId === projectId));
 
 /** Default rows for a date: everyone marked; status prefilled from that day's
  *  saved record (Full/Half/Absent as-is; overtime/leave/etc kept as-is so an
@@ -580,7 +638,7 @@ export function planBatchAttendance(state: AppState, date: string, rows: BatchAt
   const pr = state.settings.payRules;
   const planRows: BatchAttPlanRow[] = rows.flatMap(r => {
     const w = state.workers.find(x => x.id === r.workerId);
-    if (!w || w.archived || w.kind !== 'daily' || w.type === 'supplier') return [];
+    if (!w || w.archived || w.kind !== 'daily' || w.type === 'supplier' || isMalikWorker(state, w)) return [];
     const existing = state.attendance.find(a => a.workerId === w.id && a.date === date);
     const rate = resolveAttendanceRate(existing, state.rateHistory, w, date);
     const amount = !r.marked ? 0
@@ -657,8 +715,7 @@ export function undoBatchAttendance(state: AppState, snapshot: BatchAttSnapshot[
 
 
 /** Is makan (site) ke member — sirf yahi log is site ki har list mein aayenge. */
-export const siteMembers = (state: AppState, projectId: string) =>
-  activeWorkers(state).filter(w => w.projectId === projectId);
+export const siteMembers = (state: AppState, projectId: string) => siteWorkers(state, projectId);
 
 /** Chuni hui site hamesha asal site ho — khali/ghalat id par pehli site.
  *  (v1.7.4 bug fix: siteId khali rehne se naya member baghair site ke
@@ -715,9 +772,12 @@ export function ensureSiteLinks(state: AppState): number {
   let fixed = 0;
   for (const w of state.workers) if (!valid.has(w.projectId)) { w.projectId = first; fixed++; }
   const workerSite = (id: string) => state.workers.find(w => w.id === id)?.projectId ?? first;
-  for (const a of state.attendance) if (!valid.has(a.projectId)) { a.projectId = workerSite(a.workerId); fixed++; }
-  for (const p of state.workerPayments) if (!valid.has(p.projectId)) { p.projectId = workerSite(p.workerId); fixed++; }
-  for (const n of state.naapEntries ?? []) if (!valid.has(n.projectId)) { n.projectId = workerSite(n.workerId); fixed++; }
+  // v1.7.9: banda jis site ka hai, us ki haazri/paisay/naap bhi usi
+  // site ke — record par ghalat site likhi ho to totals mix ho jate
+  // thay (ek site ki dihaadi doosri site mein ginni jati thi).
+  for (const a of state.attendance) { const ws = workerSite(a.workerId); if (a.projectId !== ws) { a.projectId = ws; fixed++; } }
+  for (const p of state.workerPayments) { const ws = workerSite(p.workerId); if (p.projectId !== ws) { p.projectId = ws; fixed++; } }
+  for (const n of state.naapEntries ?? []) { const ws = workerSite(n.workerId); if (n.projectId !== ws) { n.projectId = ws; fixed++; } }
   for (const p of state.ownerPayments) if (!valid.has(p.projectId)) {
     p.projectId = state.projects.find(pr => pr.ownerId === p.ownerId)?.id ?? first; fixed++;
   }
@@ -725,6 +785,20 @@ export function ensureSiteLinks(state: AppState): number {
     for (const r of list ?? []) if (!valid.has(r.projectId)) { r.projectId = first; fixed++; }
   }
   return fixed;
+}
+
+/** Ek bande ki ek din mein do haazri (duplicate) — pehli rehti hai,
+ *  baqi void (Hatayi gayi mein dikhti hain, restore mumkin, delete
+ *  kabhi nahi). Warna ek din ki dihaadi/raqam do dafa ginni jati hai
+ *  aur totals ledger se nahi milte. Kitni void huin, woh deta hai. */
+export function voidDuplicateAttendance(state: AppState): number {
+  const seen = new Set<string>(); let n = 0;
+  for (const a of state.attendance) {
+    if (a.voided) continue;
+    const key = a.workerId + '|' + a.date;
+    if (seen.has(key)) { a.voided = true; n++; } else seen.add(key);
+  }
+  return n;
 }
 
 /** Retention on owner billing: held = payments × pct% − released (pct 0 = OFF, default). */
@@ -738,19 +812,21 @@ export function retentionFor(state: AppState, project: Project) {
 export function projectTotals(state: AppState, project: Project) {
   const variations = sum(state.variations.filter(v => v.projectId === project.id && !v.voided).map(v => v.amount));
   const isDaily = project.contractType === 'daily';
-  const ownerDihaadi = isDaily ? sum(state.attendance.filter(a => a.projectId === project.id && !a.voided).map(a => dihaadiOf(a, state.settings.payRules))) : 0;
+  const members = siteWorkers(state, project.id);
+  const dailyIds = new Set(members.filter(w => w.kind === 'daily' && w.type !== 'supplier').map(w => w.id));
+  const ownerDihaadi = isDaily ? siteWorkingDays(state, project.id) : 0; // malik se roz ka hisaab site ke kaam ke dinon par, members ke jod par nahi
   const ownerEarned = isDaily ? roundRs(ownerDihaadi * (project.ownerDailyRate ?? 0)) : project.contractAmount;
   const contractTotal = ownerEarned + variations;
   const received = sum(state.ownerPayments.filter(p => p.projectId === project.id && !p.voided).map(p => p.amount));
   const remaining = contractTotal - received;
-  const labor = sum(state.attendance.filter(a => a.projectId === project.id && !a.voided).map(a => a.amount))
-    + sum((state.naapEntries ?? []).filter(n => n.projectId === project.id && !n.voided).map(n => n.amount))
-    + sum(state.workers.filter(w => w.projectId === project.id && w.kind === 'contract').map(w => w.contractTotal ?? 0));
+  const labor = sum(state.attendance.filter(a => a.projectId === project.id && !a.voided && dailyIds.has(a.workerId)).map(a => a.amount))
+    + sum((state.naapEntries ?? []).filter(n => n.projectId === project.id && !n.voided && dailyIds.has(n.workerId)).map(n => n.amount))
+    + sum(members.filter(w => w.kind === 'contract' && w.type !== 'supplier').map(w => w.contractTotal ?? 0));
   const material = sum(state.expenses.filter(e => e.projectId === project.id && !e.voided).map(e => e.amount));
   const profit = received - labor - material;
   const profitOnContract = contractTotal - labor - material;
   const retention = retentionFor(state, project);
-  return { variations, contractTotal, received, remaining, labor, material, profit, profitOnContract, retention, isDaily, ownerDihaadi, ownerEarned, ownerDailyRate: project.ownerDailyRate ?? 0 };
+  return { variations, contractTotal, received, remaining, contractSet: contractTotal > 0, labor, material, profit, profitOnContract, retention, isDaily, ownerDihaadi, ownerEarned, ownerDailyRate: project.ownerDailyRate ?? 0 };
 }
 
 /** Budget vs actual (BOQ): quotation/budget vs live actuals; alert at 90% of budget. */
@@ -865,12 +941,13 @@ export function queueProgress(items: { status: string }[]) {
  * NOT a fallback to default Full.
  */
 export function attendanceDayTotal(state: AppState, date: string, projectId?: string): number {
-  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && (!projectId || w.projectId === projectId));
+  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && !isMalikWorker(state, w) && (!projectId || w.projectId === projectId));
+  // Sirf ASAL lagi haazri (v1.7.9 user: jitni lagi hain utni hi show
+  // hon) — jis ki haazri lagi hi nahi, us ki default/andaaze wali
+  // dihaadi total mein kabhi nahi ginni jayegi.
   return sum(workers.map(w => {
     const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
-    if (rec) return rec.voided ? 0 : rec.amount;
-    // No record at all counts as default Full Day.
-    return attendanceAmount('full', rateForDate(state.rateHistory, w.id, date, w.dailyRate));
+    return rec && !rec.voided ? rec.amount : 0;
   }));
 }
 
@@ -917,7 +994,7 @@ export function isPayRunLocked(state: AppState, workerId: string, date: string):
  * Recovery never makes a run negative; remainder carries forward visibly.
  */
 export function buildPayRun(state: AppState, projectId: string, from: string, to: string, weekStart: 'sat' | 'mon') {
-  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
+  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && !isMalikWorker(state, w) && w.projectId === projectId);
   const lines = workers.map(w => {
     const atts = state.attendance.filter(a => a.workerId === w.id && !a.voided && a.date >= from && a.date <= to && !isPayRunLocked(state, w.id, a.date));
     const attEarned = sum(atts.map(a => a.amount));
@@ -938,7 +1015,7 @@ export function musterCode(status: AttStatus): string {
 export function musterRoll(state: AppState, projectId: string, month: string) {
   const [y, m] = month.split('-').map(Number);
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
-  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && w.projectId === projectId);
+  const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && !isMalikWorker(state, w) && w.projectId === projectId);
   const rows = workers.map(w => {
     const days: { code: string; ot: number; sub?: string }[] = [];
     for (let d = 1; d <= daysInMonth; d++) {
@@ -961,6 +1038,7 @@ export function ageingReport(state: AppState, todayStr: string, projectId?: stri
   const out: { personId: string; name: string; kind: string; balance: number; oldestUnpaid: string; ageDays: number; bucket: string }[] = [];
   for (const w of activeWorkers(state)) {
     if (projectId && w.projectId !== projectId) continue;
+    if (isMalikWorker(state, w)) continue;
     const t = buildLedgerRows(state, w.id);
     if (t.balance <= 0) continue;
     // Oldest date where the running balance first went positive and never came back to 0.

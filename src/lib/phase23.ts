@@ -1,6 +1,6 @@
 import type { AppState, Installment, QuotationItem, Role } from './types';
 import { pkDateOf } from './types';
-import { projectTotals, sum, workerLedger } from './logic';
+import { isMalikWorker, projectTotals, siteWorkers, sum, workerLedger } from './logic';
 
 /* ---------- Roles (Phase 3): Owner full; Munshi adds entries only; Viewer read-only ---------- */
 export type ActionKind =
@@ -127,10 +127,11 @@ export function monthlyReport(state: AppState, month: string, projectId?: string
   const inMonth = (d: string) => d.startsWith(month);
   const inSite = (pid: string) => !projectId || pid === projectId;
   const cashIn = sum(state.ownerPayments.filter(p => inMonth(p.date) && !p.voided && inSite(p.projectId)).map(p => p.amount));
-  const workerOut = sum(state.workerPayments.filter(p => inMonth(p.date) && !p.voided && inSite(p.projectId)).map(p => p.amount));
+  const memberIds = projectId ? new Set(siteWorkers(state, projectId).map(w => w.id)) : null;
+  const workerOut = sum(state.workerPayments.filter(p => inMonth(p.date) && !p.voided && inSite(p.projectId) && (!memberIds || memberIds.has(p.workerId))).map(p => p.amount));
   const material = sum(state.expenses.filter(e => inMonth(e.date) && !e.voided && inSite(e.projectId)).map(e => e.amount));
-  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided && inSite(a.projectId)).map(a => a.amount))
-    + sum((state.naapEntries ?? []).filter(n => inMonth(n.date) && !n.voided && inSite(n.projectId)).map(n => n.amount));
+  const labor = sum(state.attendance.filter(a => inMonth(a.date) && !a.voided && inSite(a.projectId) && (!memberIds || memberIds.has(a.workerId))).map(a => a.amount))
+    + sum((state.naapEntries ?? []).filter(n => inMonth(n.date) && !n.voided && inSite(n.projectId) && (!memberIds || memberIds.has(n.workerId))).map(n => n.amount));
   const byCategory: Record<string, number> = {};
   state.expenses.filter(e => inMonth(e.date) && !e.voided && inSite(e.projectId)).forEach(e => { byCategory[e.category] = (byCategory[e.category] ?? 0) + e.amount; });
   return { month, cashIn, workerOut, material, labor, cashOut: workerOut + material, net: cashIn - workerOut - material, byCategory };
@@ -142,7 +143,7 @@ export function multiSiteTotals(state: AppState) {
     contractTotal: sum(rows.map(r => r.contractTotal)), received: sum(rows.map(r => r.received)),
     remaining: sum(rows.map(r => r.remaining)), labor: sum(rows.map(r => r.labor)),
     material: sum(rows.map(r => r.material)), profit: sum(rows.map(r => r.profit)),
-    toPay: sum(state.workers.map(w => Math.max(0, workerLedger(state, w.id).balance))),
+    toPay: sum(state.workers.filter(w => !w.archived && !isMalikWorker(state, w)).map(w => Math.max(0, workerLedger(state, w.id).balance))),
   };
 }
 export const supplierLedger = (state: AppState, supplierId: string) => workerLedger(state, supplierId);

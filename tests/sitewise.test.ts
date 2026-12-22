@@ -291,3 +291,133 @@ describe('Mushtarka Kharcha v1.7.8 — alag hisaab, kisi khate mein nahi', () =>
     expect(normalizeState(raw).sharedExpenses).toEqual([]);
   });
 });
+
+describe('v1.7.9 — malik worker nahi, dihaadi totals saaf, site mix nahi', () => {
+  it('malik ka naam worker record mein ho to count/haazri/dihaadi mein kabhi nahi', async () => {
+    const { isMalikWorker, siteWorkers, malikNameMatch } = await import('../src/lib/logic');
+    const s = twoSites();
+    // Screenshot wala case: malik "Ahmed Malik" galti se worker bhi add
+    s.workers.push({ id: 'mw', name: 'Ahmed Malik', phone: '', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1200, lang: 'ur' });
+    s.attendance.push({ id: 'ma', workerId: 'mw', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1200, amount: 1200 });
+    expect(isMalikWorker(s, s.workers.find(w => w.id === 'mw')!)).toBe(true);
+    expect(siteWorkers(s, 'p1').map(w => w.id)).toEqual(['w1']);
+    expect(siteSummary(s, s.projects[0]).memberCount).toBe(1);
+    expect(defaultBatchRows(s, '2026-12-21', 'p1').map(r => r.workerId)).toEqual(['w1']);
+    const lt = laborTotals(s, 'p1');
+    expect(lt.all.count).toBe(1); expect(lt.all.dihaadi).toBe(1.5); expect(lt.all.earned).toBe(2250);
+    expect(projectTotals(s, s.projects[0]).labor).toBe(2250); // malik ki 1200 shamil nahi
+    expect(malikNameMatch(s, 'p1', ' ahmed  malik ', '')?.id).toBe('o1');
+    const sheet = buildExcelSheets(s)[1].rows.map(r => r.join('|')).join('\n');
+    expect(sheet).not.toContain('mazdoor|'); // malik member row nahi
+    // record delete/archive nahi hua — khata mehfooz
+    expect(s.workers.find(w => w.id === 'mw')?.archived).toBeFalsy();
+    expect(workerLedger(s, 'mw').earned).toBe(1200);
+  });
+  it('ek naam, alag mobile = alag banda, count hota hai', async () => {
+    const { isMalikWorker } = await import('../src/lib/logic');
+    const s = twoSites();
+    s.owners[0].phone = '03001111111';
+    s.workers.push({ id: 'mw', name: 'Ahmed Malik', phone: '03229999999', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1200, lang: 'ur' });
+    expect(isMalikWorker(s, s.workers.find(w => w.id === 'mw')!)).toBe(false);
+    expect(laborTotals(s, 'p1').all.count).toBe(2);
+  });
+  it('dihaadi totals har shakhs ke ledger ke jod ke barabar; doosri site mix nahi', () => {
+    const s = twoSites();
+    s.workers.push({ id: 'w3', name: 'Bilal', phone: '', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'ur' });
+    s.attendance.push(
+      { id: 'b1', workerId: 'w3', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1000, amount: 1000 },
+      { id: 'b2', workerId: 'w3', projectId: 'p1', date: '2026-12-11', status: 'half', rateUsed: 1000, amount: 500 },
+      { id: 'b3', workerId: 'w3', projectId: 'p1', date: '2026-12-12', status: 'absent', rateUsed: 1000, amount: 0 },
+      { id: 'b4', workerId: 'w3', projectId: 'p1', date: '2026-12-13', status: 'full', rateUsed: 1000, amount: 1000, voided: true },
+    );
+    s.workerPayments.push({ id: 'bp', workerId: 'w3', projectId: 'p1', date: '2026-12-14', amount: 900, type: 'weekly', note: '', voided: false });
+    const lt = laborTotals(s, 'p1');
+    const ledgers = ['w1', 'w3'].map(id => workerLedger(s, id, 'p1'));
+    expect(lt.all.dihaadi).toBe(ledgers.reduce((n, l) => n + l.dihaadi, 0)); // 1.5+1.5=3
+    expect(lt.all.dihaadi).toBe(3);
+    expect(lt.all.earned).toBe(3750); expect(lt.all.paid).toBe(2900); expect(lt.all.baqaya).toBe(850);
+    expect(lt.mistri.dihaadi).toBe(1.5); expect(lt.mazdoor.dihaadi).toBe(1.5);
+    // Fatima site ka Ali is mein bilkul nahi
+    expect(laborTotals(s, 'p2').all.earned).toBe(1000);
+  });
+  it('ek din ki do haazri: normalize par duplicate void, dihaadi ek dafa', () => {
+    const s = twoSites();
+    s.attendance.push({ id: 'dup', workerId: 'w1', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1500, amount: 1500 });
+    const norm = normalizeState(s);
+    expect(norm.attendance.find(a => a.id === 'dup')?.voided).toBe(true); // record maujood
+    expect(workerLedger(norm, 'w1').dihaadi).toBe(1.5);
+    expect(laborTotals(norm, 'p1').all.earned).toBe(2250);
+  });
+  it('record par ghalat site likhi ho to bande ki site par aa jata hai', () => {
+    const s = twoSites();
+    s.attendance[0].projectId = 'p2'; s.workerPayments[0].projectId = 'p2';
+    ensureSiteLinks(s);
+    expect(s.attendance[0].projectId).toBe('p1');
+    expect(laborTotals(s, 'p2').all.earned).toBe(1000); // sirf Ali
+    expect(laborTotals(s, 'p1').all.earned).toBe(2250);
+  });
+  it('contract 0 + received 30000: contractSet false (negative display nahi)', () => {
+    const s = twoSites();
+    s.projects[0].contractAmount = 0;
+    s.ownerPayments = [{ id: 'op', projectId: 'p1', ownerId: 'o1', date: '2026-12-15', amount: 30000, method: 'Cash', note: '', voided: false }];
+    const tot = projectTotals(s, s.projects[0]);
+    expect(tot.received).toBe(30000); expect(tot.contractSet).toBe(false);
+    const sheet = buildExcelSheets(s)[1].rows.map(r => r.join('|')).join('\n');
+    expect(sheet).toContain('Contract raqam set nahi');
+    expect(sheet).not.toContain('-30000');
+  });
+});
+
+describe('v1.7.9 — Total Dihaadiyan: jitni asal lagi, utni hi show', () => {
+  it('site par kul 7 dihaadiyan lagi hon to total 7 hi (malik/duplicate/doosri site/void/absent nahi)', async () => {
+    const { attendanceDayTotal } = await import('../src/lib/logic');
+    const s = twoSites();
+    // Site p1: Rashid mistri 4 full = 4, Bilal mazdoor 2 full + 2 half = 3 → kul 7
+    s.workers.push({ id: 'w3', name: 'Bilal', phone: '', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'ur' });
+    s.attendance = [
+      ...[10, 11, 12, 13].map(d => ({ id: 'r' + d, workerId: 'w1', projectId: 'p1', date: `2026-12-${d}`, status: 'full' as const, rateUsed: 1500, amount: 1500 })),
+      { id: 'b10', workerId: 'w3', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1000, amount: 1000 },
+      { id: 'b11', workerId: 'w3', projectId: 'p1', date: '2026-12-11', status: 'full', rateUsed: 1000, amount: 1000 },
+      { id: 'b12', workerId: 'w3', projectId: 'p1', date: '2026-12-12', status: 'half', rateUsed: 1000, amount: 500 },
+      { id: 'b13', workerId: 'w3', projectId: 'p1', date: '2026-12-13', status: 'half', rateUsed: 1000, amount: 500 },
+      { id: 'b14', workerId: 'w3', projectId: 'p1', date: '2026-12-14', status: 'absent', rateUsed: 1000, amount: 0 },
+      { id: 'b15', workerId: 'w3', projectId: 'p1', date: '2026-12-15', status: 'full', rateUsed: 1000, amount: 1000, voided: true },
+      // doosri site ki haazri + malik-record ki haazri — dono shamil nahi
+      { id: 'a3', workerId: 'w2', projectId: 'p2', date: '2026-12-10', status: 'full', rateUsed: 1000, amount: 1000 },
+    ];
+    s.workers.push({ id: 'mw', name: 'Ahmed Malik', phone: '', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1200, lang: 'ur' });
+    s.attendance.push({ id: 'ma', workerId: 'mw', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1200, amount: 1200 });
+    const lt = laborTotals(s, 'p1');
+    expect(lt.all.dihaadi).toBe(7);
+    expect(lt.mistri.dihaadi + lt.mazdoor.dihaadi).toBe(lt.all.dihaadi);
+    expect(workerLedger(s, 'w1', 'p1').dihaadi).toBe(4);
+    expect(workerLedger(s, 'w3', 'p1').dihaadi).toBe(3);
+    expect(lt.all.earned).toBe(4 * 1500 + 3000);
+    // jis din kisi ki haazri lagi hi nahi, day total 0 — default/andaaza nahi
+    expect(attendanceDayTotal(s, '2026-12-20', 'p1')).toBe(0);
+    expect(attendanceDayTotal(s, '2026-12-10', 'p1')).toBe(2500); // Rashid 1500 + Bilal 1000, malik nahi
+  });
+});
+
+describe('v1.7.9 — Total Dihaadiyan = site par kaam ke din (user confirm)', () => {
+  it('5 bande ek din aayein to 1 din; sirf half ho to ½; members jod alag', async () => {
+    const { siteWorkingDays } = await import('../src/lib/logic');
+    const s = twoSites();
+    s.workers.push({ id: 'w3', name: 'Bilal', phone: '', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'ur' });
+    s.attendance = [
+      { id: 'r10', workerId: 'w1', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1500, amount: 1500 },
+      { id: 'b10', workerId: 'w3', projectId: 'p1', date: '2026-12-10', status: 'full', rateUsed: 1000, amount: 1000 },
+      { id: 'r11', workerId: 'w1', projectId: 'p1', date: '2026-12-11', status: 'half', rateUsed: 1500, amount: 750 },
+      { id: 'b11', workerId: 'w3', projectId: 'p1', date: '2026-12-11', status: 'half', rateUsed: 1000, amount: 500 },
+      { id: 'b12', workerId: 'w3', projectId: 'p1', date: '2026-12-12', status: 'absent', rateUsed: 1000, amount: 0 },
+      { id: 'a3', workerId: 'w2', projectId: 'p2', date: '2026-12-10', status: 'full', rateUsed: 1000, amount: 1000 },
+    ];
+    expect(siteWorkingDays(s, 'p1')).toBe(1.5); // 10 Dec full din + 11 Dec aadha din
+    expect(laborTotals(s, 'p1').workingDays).toBe(1.5);
+    expect(laborTotals(s, 'p1').all.dihaadi).toBe(3); // members jod alag number
+    // malik dihaadi contract bhi site ke kaam ke dinon par
+    s.projects[0].contractType = 'daily'; s.projects[0].ownerDailyRate = 2000; s.projects[0].contractAmount = 0;
+    expect(projectTotals(s, s.projects[0]).ownerDihaadi).toBe(1.5);
+    expect(projectTotals(s, s.projects[0]).contractTotal).toBe(3000);
+  });
+});

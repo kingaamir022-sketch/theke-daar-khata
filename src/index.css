@@ -910,7 +910,7 @@ th{font-size:14px}
   border:1.5px solid var(--border);border-radius:16px;padding:14px;margin-top:10px;cursor:pointer;font:inherit;color:inherit}
 .site-card.active{border-color:var(--primary);box-shadow:0 0 0 2px var(--primary-soft)}
 .site-card-nums{display:block;margin-top:6px;line-height:2}
-.site-card-nums b{white-space:nowrap}
+.site-card-nums b{white-space:normal;overflow-wrap:anywhere}
 .site-card .grow{flex:1 1 auto;min-width:0}
 
 /* Sign Up / Login tabs + password (v1.7.3) */
@@ -1110,3 +1110,10 @@ td.num{font-size:14px}
 /* v1.7.8: heading chip 360px par title se na takraye */
 .card h3,.section-title{flex-wrap:wrap}
 .card h3 .chip,.section-title .chip{flex:none;white-space:nowrap}
+
+/* v1.7.9 site-first: sites list cards + khuli site ki patti */
+.site-open-card{margin-bottom:12px;cursor:pointer;padding:16px}
+.site-open-name{font-size:19px}
+.site-open-btn{margin-top:8px}
+.open-site-bar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:10px 14px;margin:0 0 12px;background:var(--surface-2,#eef6f3);border:1px solid var(--border,#d8e6df);border-radius:14px}
+.open-site-bar .grow{flex:1 1 auto;min-width:0;font-size:17px}

@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
 import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
-import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, mergeAllDuplicateWorkers } from './logic';
+import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, mergeAllDuplicateWorkers, voidDuplicateAttendance } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
 class TdkDb extends Dexie {
@@ -116,6 +116,8 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   // v1.7.8 duplicate member: wohi name + mobile dobara add ho gaya ho to
   // ek hi khata reh jaye (merge + archive, kuch delete nahi) — jitne log
   // add hon, list/haazri mein utne hi show hon, ek bhi zyada nahi.
+  const dupAtt = voidDuplicateAttendance(s);
+  if (dupAtt) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-attendance-void', detail: `${dupAtt} duplicate haazri (ek banda, ek din, do record) void — pehli wali mehfooz` });
   const mergedDups = mergeAllDuplicateWorkers(s);
   if (mergedDups) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-merge', detail: `${mergedDups} duplicate member (name + mobile) asal khate mein merge` });
   return s;

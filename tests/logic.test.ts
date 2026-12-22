@@ -140,10 +140,10 @@ describe('WhatsApp message privacy (only own data)', () => {
 import { attendanceDayTotal, escHtml, queueProgress } from '../src/lib/logic';
 import { monthlyReport } from '../src/lib/phase23';
 describe('phase 1 audit fixes', () => {
-  it('day total counts default Full Day for workers without a saved record', () => {
+  it('day total sirf asal lagi haazri — default/andaaza nahi (v1.7.9 user rule)', () => {
     const s = demoState();
-    // a date with no records: mistri 1500 + 2 mazdoor 1000 = 3500 (supplier excluded)
-    expect(attendanceDayTotal(s, '2099-01-01', s.projects[0].id)).toBe(3500);
+    // a date with no records: kuch laga hi nahi, total 0
+    expect(attendanceDayTotal(s, '2099-01-01', s.projects[0].id)).toBe(0);
     const someDate = s.attendance[0].date;
     const saved = s.attendance.filter(a => a.date === someDate).reduce((x, a) => x + a.amount, 0);
     expect(attendanceDayTotal(s, someDate, s.projects[0].id)).toBe(saved);
@@ -183,7 +183,7 @@ describe('voided attendance (wrong mark removed, never hard-deleted)', () => {
     expect(projectTotals(s, s.projects[0]).labor).toBe(14500);
     expect(monthlyReport(s, month).labor).toBe(monthLaborBefore);
   });
-  it('voided Full 1500 drops out of the day total (2 workers Full 1500+1000, void one → 1000 only); no record still defaults to Full', () => {
+  it('voided Full 1500 drops out of the day total; no record = 0 (default nahi)', () => {
     const s = emptyState();
     s.projects = [{ id: 'p', name: 'Site', ownerId: 'o', contractAmount: 0, startDate: '2026-01-01', status: 'active', notes: '' }];
     s.workers = [
@@ -201,8 +201,8 @@ describe('voided attendance (wrong mark removed, never hard-deleted)', () => {
     s.attendance.find(a => a.id === 'a1')!.voided = true;
     expect(attendanceDayTotal(s, date, 'p')).toBe(1000);
     expect(workerLedger(s, 'w1').earned).toBe(0);
-    // A date with no records at all still defaults to Full for both: 1500 + 1000
-    expect(attendanceDayTotal(s, '2026-01-06', 'p')).toBe(2500);
+    // A date with no records: kuch laga nahi, 0
+    expect(attendanceDayTotal(s, '2026-01-06', 'p')).toBe(0);
   });
   it('voided Half day also excluded from earned', () => {
     const s = demoState();
