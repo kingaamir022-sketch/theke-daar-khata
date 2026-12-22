@@ -1106,3 +1106,7 @@ td.num{font-size:14px}
 .malik-paisay-form{margin-top:12px;border-top:1px dashed var(--border,#d7e3dd);padding-top:12px;text-align:start}
 .malik-paisay-save{width:100%;min-height:54px;font-size:17px;font-weight:800;justify-content:center}
 .malik-paisay-card{border:2px solid var(--primary,#0F766E)}
+
+/* v1.7.8: heading chip 360px par title se na takraye */
+.card h3,.section-title{flex-wrap:wrap}
+.card h3 .chip,.section-title .chip{flex:none;white-space:nowrap}

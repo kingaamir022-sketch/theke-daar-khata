@@ -53,6 +53,12 @@ export interface PayRules {
   weekStart: 'sat' | 'mon'; otMultiplier: number;
   leavePaid: boolean; holidayPaid: boolean; weeklyOffPaid: boolean; lowStockQty: number;
 }
+/**
+ * Mushtarka kharcha (v1.7.8, user order): mushtarka cheez par lage paisay
+ * ALAG likhe jate hain — na kisi member ke khate/baqaya mein, na malik ke
+ * mila/baqaya mein. Kaam khatam ho to isi list/total se hisaab hota hai.
+ */
+export interface SharedExpense { id: string; projectId: string; date: string; item: string; amount: number; note: string; photo?: string; voided: boolean }
 export interface Expense { id: string; projectId: string; date: string; category: string; amount: number; supplierId?: string; note: string; voided: boolean; photo?: string }
 export interface Variation { id: string; projectId: string; date: string; description: string; amount: number; voided: boolean }
 export interface Installment { id: string; projectId: string; label: string; amount: number; dueDate: string; paid: boolean }
@@ -91,7 +97,7 @@ export interface AppState {
   expenses: Expense[]; variations: Variation[]; installments: Installment[];
   messageLog: MessageLog[]; audit: AuditEntry[]; settlements: Settlement[];
   sitePhotos: SitePhoto[]; quotations: Quotation[]; scheduledMessages: ScheduledMessage[];
-  payRuns: PayRun[]; naapEntries: NaapEntry[]; stockEntries: StockEntry[];
+  payRuns: PayRun[]; naapEntries: NaapEntry[]; stockEntries: StockEntry[]; sharedExpenses: SharedExpense[];
 }
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 /**

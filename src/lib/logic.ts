@@ -95,6 +95,89 @@ export function resolveAttendanceRate(existing: Attendance | undefined, history:
 
 export const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 
+/**
+ * Duplicate member pehchan (v1.7.8, user report: wohi log dobara add ho
+ * gaye, 4 ke bajaye 8 show ho rahe thay): pehchan = NAME + MOBILE NUMBER.
+ * Naam ki chhoti ghaltiyan (extra spaces, capital/small) aur mobile ke
+ * format (0300-1234567 / +92 300 1234567 / 923001234567) ek hi pehchan
+ * bante hain. Mobile khali ho to pehchan pakki nahi — duplicate nahi
+ * mana jata (ek naam ke do bande ho sakte hain).
+ */
+export const normalizePersonName = (name: string) =>
+  name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+export function normalizePhone(phone: string): string {
+  let d = (phone ?? '').replace(/\D/g, '');
+  if (d.startsWith('0092')) d = d.slice(4);
+  else if (d.startsWith('92') && d.length === 12) d = d.slice(2);
+  if (d.length === 10 && d.startsWith('3')) d = '0' + d;
+  return d;
+}
+export const duplicateKey = (name: string, phone: string) => {
+  const ph = normalizePhone(phone);
+  return ph ? normalizePersonName(name) + '|' + ph : '';
+};
+/** Poori app mein wohi name + mobile wala active member pehle se hai? */
+export function findDuplicateWorker(state: AppState, name: string, phone: string, excludeId?: string) {
+  const key = duplicateKey(name, phone);
+  if (!key) return undefined;
+  return state.workers.find(w => !w.archived && w.id !== excludeId && duplicateKey(w.name, w.phone) === key);
+}
+/** Active members ke duplicate group (ek hi name+mobile, 2 ya zyada record). */
+export function duplicateWorkerGroups(state: AppState) {
+  const byKey = new Map<string, Worker[]>();
+  for (const w of state.workers) {
+    if (w.archived) continue;
+    const key = duplicateKey(w.name, w.phone);
+    if (!key) continue;
+    byKey.set(key, [...(byKey.get(key) ?? []), w]);
+  }
+  return [...byKey.values()].filter(g => g.length > 1);
+}
+/**
+ * Duplicate record ko asal member mein merge karo — kuch hard-delete nahi:
+ * haazri/paisay/naap/rate-history asal bande ke khate mein aa jate hain,
+ * duplicate banda archive ho jata hai (Hatayi gayi se restore mumkin).
+ * Ek hi din ki do haazri (dono par lagi hui) mein asal wali rehti hai,
+ * duplicate wali void ho jati hai — warna ek din ki dihaadi do dafa
+ * ginni jati. Baqi hisaab (alag din ki haazri, saari payments) ek
+ * rupiya nahi badalta, sirf ek khate mein jama ho jata hai.
+ */
+export function mergeDuplicateWorker(state: AppState, keepId: string, dupId: string) {
+  const keep = state.workers.find(w => w.id === keepId);
+  const dup = state.workers.find(w => w.id === dupId);
+  const res = { attendanceMoved: 0, attendanceVoided: 0, paymentsMoved: 0, naapMoved: 0 };
+  if (!keep || !dup || keepId === dupId || dup.archived) return res;
+  for (const a of state.attendance.filter(x => x.workerId === dupId)) {
+    const sameDay = state.attendance.find(x => x.workerId === keepId && x.date === a.date && !x.voided);
+    if (sameDay && !a.voided) { a.voided = true; a.workerId = keepId; a.projectId = keep.projectId; res.attendanceVoided++; }
+    else { a.workerId = keepId; a.projectId = keep.projectId; res.attendanceMoved++; }
+  }
+  for (const pay of state.workerPayments.filter(x => x.workerId === dupId)) {
+    pay.workerId = keepId; pay.projectId = keep.projectId; res.paymentsMoved++;
+  }
+  for (const n of (state.naapEntries ?? []).filter(x => x.workerId === dupId)) {
+    n.workerId = keepId; n.projectId = keep.projectId; res.naapMoved++;
+  }
+  for (const r of state.rateHistory.filter(x => x.workerId === dupId)) r.workerId = keepId;
+  for (const st of state.settlements.filter(x => x.workerId === dupId)) st.workerId = keepId;
+  for (const e of state.expenses) if (e.supplierId === dupId) e.supplierId = keepId;
+  dup.archived = true; dup.archivedAt = new Date().toISOString();
+  return res;
+}
+/**
+ * Pehle se bane hue saare duplicates ek saath merge (load/restore par):
+ * har group ka pehla record asal, baqi usi mein merge + archive.
+ * Kitne duplicate merge hue, woh gin kar deta hai. Dobara chalane par 0.
+ */
+export function mergeAllDuplicateWorkers(state: AppState): number {
+  let merged = 0;
+  for (const group of duplicateWorkerGroups(state)) {
+    const [keep, ...dups] = group;
+    for (const dup of dups) { mergeDuplicateWorker(state, keep.id, dup.id); merged++; }
+  }
+  return merged;
+}
+
 /** Soft-removed people (Banda Hatayein) are hidden from active lists; history/balances stay. */
 export const activeWorkers = (state: AppState) => state.workers.filter(w => !w.archived);
 export const activeOwners = (state: AppState) => state.owners.filter(o => !o.archived);
@@ -612,6 +695,13 @@ export function siteSummary(state: AppState, project: Project) {
   };
 }
 
+/** Mushtarka kharcha: sirf is site ka, voided shamil nahi. Kisi khate mein nahi jata. */
+export const sharedExpensesOf = (state: AppState, projectId: string) =>
+  (state.sharedExpenses ?? []).filter(x => x.projectId === projectId)
+    .slice().sort((a, b) => b.date.localeCompare(a.date));
+export const sharedExpenseTotal = (state: AppState, projectId: string) =>
+  sum(sharedExpensesOf(state, projectId).filter(x => !x.voided).map(x => x.amount));
+
 /**
  * Site-wise migration (v1.7.0): purane data mein jis record ka projectId
  * khali/ghalat ho, usay us ke bande ki site se jod do (member ki apni site,
@@ -631,7 +721,7 @@ export function ensureSiteLinks(state: AppState): number {
   for (const p of state.ownerPayments) if (!valid.has(p.projectId)) {
     p.projectId = state.projects.find(pr => pr.ownerId === p.ownerId)?.id ?? first; fixed++;
   }
-  for (const list of [state.expenses, state.variations, state.installments, state.sitePhotos, state.payRuns, state.stockEntries]) {
+  for (const list of [state.expenses, state.variations, state.installments, state.sitePhotos, state.payRuns, state.stockEntries, state.sharedExpenses ?? []]) {
     for (const r of list ?? []) if (!valid.has(r.projectId)) { r.projectId = first; fixed++; }
   }
   return fixed;

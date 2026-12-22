@@ -12,7 +12,7 @@
  */
 import type { AppState } from './types';
 import { today } from './types';
-import { laborTotals, projectTotals, weekdayName, workerLedger } from './logic';
+import { laborTotals, projectTotals, sharedExpenseTotal, sharedExpensesOf, weekdayName, workerLedger } from './logic';
 import { multiSiteTotals } from './phase23';
 import { sanitizeStateForExport } from './security';
 import { normalizeState } from './store';
@@ -100,6 +100,12 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
         .sort((a, b) => a.date.localeCompare(b.date)).map(x => [
           x.date, weekdayName(x.date, lang), x.category,
           (x.supplierId ? workerName(x.supplierId) : '') || x.note || '', x.voided ? 0 : x.amount, x.note ?? '', x.voided ? 'VOID' : '']),
+      [],
+      ['مشترکہ خرچہ (Mushtarka Kharcha — kisi khate mein nahi, alag hisaab)'],
+      ['تاریخ (Date)', 'دن (Weekday)', 'چیز (Item)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],
+      ...sharedExpensesOf(state, pr.id).slice().sort((a, b) => a.date.localeCompare(b.date)).map(x => [
+        x.date, weekdayName(x.date, lang), x.item, x.voided ? 0 : x.amount, x.note ?? '', x.voided ? 'VOID' : '']),
+      ['مشترکہ خرچہ کل (Mushtarka total Rs)', sharedExpenseTotal(state, pr.id)],
     ];
     return { name: excelSheetName(pr.name, used), widths: [26, 16, 18, 16, 16, 16, 16, 18], moneyCols: [1, 3, 5, 6, 7], rows };
   });

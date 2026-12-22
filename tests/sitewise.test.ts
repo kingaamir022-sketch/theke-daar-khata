@@ -192,3 +192,102 @@ describe('Malik se mile paisay (v1.7.7) — add, void, restore, Excel', () => {
     expect(flat).not.toContain('Fatima Malik');
   });
 });
+
+describe('Duplicate member v1.7.8 — name + mobile pehchan, jitne add utne show', () => {
+  const mk = (nA: number, nB: number) => {
+    const s = twoSites(); s.workers = []; s.attendance = []; s.workerPayments = [];
+    for (let i = 0; i < nA; i++) s.workers.push({ id: 'a' + i, name: 'SiteA Banda ' + i, phone: '0300111000' + i, type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'ur' });
+    for (let i = 0; i < nB; i++) s.workers.push({ id: 'b' + i, name: 'SiteB Banda ' + i, phone: '0300222000' + i, type: 'mistri', projectId: 'p2', kind: 'daily', dailyRate: 1500, lang: 'ur' });
+    return s;
+  };
+  it('mukhtalif counts: har site ki attendance list mein sirf utne hi jitne add', () => {
+    for (const [nA, nB] of [[4, 4], [1, 7], [6, 0], [0, 3], [9, 2]] as const) {
+      const s = mk(nA, nB);
+      const rowsA = defaultBatchRows(s, '2026-12-21', 'p1');
+      const rowsB = defaultBatchRows(s, '2026-12-21', 'p2');
+      expect(rowsA).toHaveLength(nA); expect(rowsB).toHaveLength(nB);
+      expect(rowsA.every(r => r.workerId.startsWith('a'))).toBe(true);
+      expect(rowsB.every(r => r.workerId.startsWith('b'))).toBe(true);
+      expect(siteMembers(s, 'p1')).toHaveLength(nA);
+      expect(laborTotals(s, 'p1').all.count).toBe(nA);
+    }
+  });
+  it('pehchan: spaces/capital aur mobile format (+92 / 03xx / dashes) ek hi banda', async () => {
+    const { findDuplicateWorker, normalizePhone } = await import('../src/lib/logic');
+    const s = mk(1, 0);
+    s.workers[0].name = 'Ali  Raza'; s.workers[0].phone = '0300-1234567';
+    expect(normalizePhone('+92 300 1234567')).toBe('03001234567');
+    expect(normalizePhone('923001234567')).toBe('03001234567');
+    expect(normalizePhone('00923001234567')).toBe('03001234567');
+    expect(findDuplicateWorker(s, ' ali raza ', '+923001234567')?.id).toBe('a0');
+    expect(findDuplicateWorker(s, 'Ali Raza', '03009999999')).toBeUndefined(); // number alag = alag banda
+    expect(findDuplicateWorker(s, 'Ali Raza', '')).toBeUndefined(); // number nahi = pehchan pakki nahi
+    expect(findDuplicateWorker(s, 'Bilal', '03001234567')).toBeUndefined(); // naam alag
+  });
+  it('4 log dobara add (8 record) merge par 4 reh jate hain, hisaab mehfooz', async () => {
+    const { mergeAllDuplicateWorkers, duplicateWorkerGroups } = await import('../src/lib/logic');
+    const s = mk(4, 0);
+    // wohi 4 dobara add — naam/mobile format thora alag
+    for (let i = 0; i < 4; i++) s.workers.push({ id: 'dup' + i, name: ' sitea banda ' + i + ' ', phone: '+92' + ('300111000' + i), type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'ur' });
+    // asal par haazri+payment, duplicate par alag din haazri + payment, ek din dono par
+    s.attendance = [
+      { id: 'x1', workerId: 'a0', projectId: 'p1', date: '2026-12-20', status: 'full', rateUsed: 1000, amount: 1000 },
+      { id: 'x2', workerId: 'dup0', projectId: 'p1', date: '2026-12-19', status: 'full', rateUsed: 1000, amount: 1000 },
+      { id: 'x3', workerId: 'dup0', projectId: 'p1', date: '2026-12-20', status: 'full', rateUsed: 1000, amount: 1000 },
+    ];
+    s.workerPayments = [
+      { id: 'y1', workerId: 'a0', projectId: 'p1', date: '2026-12-20', amount: 500, type: 'weekly', note: '', voided: false },
+      { id: 'y2', workerId: 'dup0', projectId: 'p1', date: '2026-12-20', amount: 300, type: 'advance', note: '', voided: false },
+    ];
+    expect(duplicateWorkerGroups(s)).toHaveLength(4);
+    expect(defaultBatchRows(s, '2026-12-21', 'p1')).toHaveLength(8); // merge se pehle 8
+    expect(mergeAllDuplicateWorkers(s)).toBe(4);
+    expect(mergeAllDuplicateWorkers(s)).toBe(0); // dobara chalane par kuch nahi
+    expect(defaultBatchRows(s, '2026-12-21', 'p1')).toHaveLength(4); // ab sirf 4
+    expect(siteMembers(s, 'p1')).toHaveLength(4);
+    const led = workerLedger(s, 'a0');
+    expect(led.earned).toBe(2000); // 19 + 20 Dec, 20 ki duplicate dihaadi void
+    expect(led.paid).toBe(800);    // dono payments mehfooz
+    expect(led.balance).toBe(1200);
+    expect(s.workers.find(w => w.id === 'dup0')?.archived).toBe(true); // delete nahi, archive
+    expect(s.attendance.find(a => a.id === 'x3')?.voided).toBe(true);  // record maujood, void
+    // normalizeState (load/restore) khud merge karta hai
+    const raw = mk(2, 0);
+    raw.workers.push({ id: 'd0', name: 'SiteA Banda 0', phone: '03001110000', type: 'mazdoor', projectId: 'p1', kind: 'daily', dailyRate: 1000, lang: 'ur' });
+    const norm = normalizeState(raw);
+    expect(siteMembers(norm, 'p1')).toHaveLength(2);
+    expect(norm.audit[0]?.action).toBe('duplicate-merge');
+  });
+});
+
+describe('Mushtarka Kharcha v1.7.8 — alag hisaab, kisi khate mein nahi', () => {
+  it('add/void/restore: member + malik hisaab nahi badalta, sirf mushtarka total', async () => {
+    const { sharedExpenseTotal, sharedExpensesOf } = await import('../src/lib/logic');
+    const s = twoSites();
+    const beforeLed = workerLedger(s, 'w1').balance;
+    const beforeTot = projectTotals(s, s.projects[0]);
+    s.sharedExpenses = [
+      { id: 'm1', projectId: 'p1', date: '2026-12-15', item: 'Mushtarka cement', amount: 20000, note: '', voided: false },
+      { id: 'm2', projectId: 'p1', date: '2026-12-16', item: 'Rassi', amount: 1500, note: '', voided: false },
+      { id: 'm3', projectId: 'p2', date: '2026-12-16', item: 'Doosri site ki cheez', amount: 9999, note: '', voided: false },
+    ];
+    expect(sharedExpenseTotal(s, 'p1')).toBe(21500);
+    expect(sharedExpenseTotal(s, 'p2')).toBe(9999); // site alag
+    expect(sharedExpensesOf(s, 'p1').map(x => x.id)).toEqual(['m2', 'm1']); // tareekh-war
+    expect(workerLedger(s, 'w1').balance).toBe(beforeLed);
+    expect(projectTotals(s, s.projects[0])).toEqual(beforeTot); // malik mila/baqaya/material/profit same
+    expect(laborTotals(s, 'p1').all.baqaya).toBe(250);
+    s.sharedExpenses[0].voided = true;
+    expect(sharedExpenseTotal(s, 'p1')).toBe(1500);
+    s.sharedExpenses[0].voided = false; // restore
+    expect(sharedExpenseTotal(s, 'p1')).toBe(21500);
+    // Excel mein alag section + total
+    const sheets = buildExcelSheets(s);
+    const ahmed = sheets[1].rows.map(r => r.join('|')).join('\n');
+    expect(ahmed).toContain('Mushtarka cement'); expect(ahmed).not.toContain('Doosri site ki cheez');
+    expect(sheets[1].rows.find(r => String(r[0]).includes('Mushtarka total'))?.[1]).toBe(21500);
+    // purana data (sharedExpenses nahi) normalize par khali list
+    const raw = twoSites(); delete (raw as Partial<AppState>).sharedExpenses;
+    expect(normalizeState(raw).sharedExpenses).toEqual([]);
+  });
+});

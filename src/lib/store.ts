@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
 import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
-import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks } from './logic';
+import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, mergeAllDuplicateWorkers } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
 class TdkDb extends Dexie {
@@ -52,7 +52,7 @@ export function emptyState(): AppState {
     owners: [], projects: [], workers: [], rateHistory: [], attendance: [],
     ownerPayments: [], workerPayments: [], expenses: [], variations: [], installments: [],
     messageLog: [], audit: [], settlements: [], sitePhotos: [], quotations: [], scheduledMessages: [],
-    payRuns: [], naapEntries: [], stockEntries: [],
+    payRuns: [], naapEntries: [], stockEntries: [], sharedExpenses: [],
     ownerReminderLast: {},
   };
 }
@@ -108,11 +108,16 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   s.settings.rolePins = { ...base.settings.rolePins, ...(raw.settings?.rolePins ?? {}) };
   if (!s.settings.rolePins.owner && s.settings.pinHash) s.settings.rolePins.owner = s.settings.pinHash;
   s.settings.templates = { ...structuredClone(DEFAULT_TEMPLATES), ...(raw.settings?.templates ?? {}) };
-  for (const k of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','messageLog','audit','settlements','sitePhotos','quotations','scheduledMessages','payRuns','naapEntries','stockEntries'] as const) {
+  for (const k of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','messageLog','audit','settlements','sitePhotos','quotations','scheduledMessages','payRuns','naapEntries','stockEntries','sharedExpenses'] as const) {
     if (!Array.isArray(s[k])) (s as unknown as Record<string, unknown>)[k] = [];
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};
   ensureSiteLinks(s); // v1.7.0 site-wise: purane record apni site se jud jayein, hisaab same
+  // v1.7.8 duplicate member: wohi name + mobile dobara add ho gaya ho to
+  // ek hi khata reh jaye (merge + archive, kuch delete nahi) — jitne log
+  // add hon, list/haazri mein utne hi show hon, ek bhi zyada nahi.
+  const mergedDups = mergeAllDuplicateWorkers(s);
+  if (mergedDups) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-merge', detail: `${mergedDups} duplicate member (name + mobile) asal khate mein merge` });
   return s;
 }
 
