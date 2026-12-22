@@ -74,6 +74,22 @@ export const DEFAULT_APP_OWNER: AppOwner = { name: 'Muhammad Aamir', email: 'kin
 export interface AuditEntry { id: string; at: string; action: string; detail: string; oldValue?: string; newValue?: string;
   /** Kis ne kiya: "Owner (kingaamir022@gmail.com)" / "Munshi" / "Viewer". Purani entries mein nahi hota. */
   actor?: string }
+/** Owner approval (v1.8.0): munshi guzri tareekh mein ya pehle se lagi
+ *  haazri badalna chahe to pehle owner accept kare, tab lage. Request
+ *  state mein rehti hai is liye Gmail sync se owner ke mobile par
+ *  khud aa jati hai. Owner khud change kare to approval nahi mangta. */
+export interface ApprovalItem {
+  workerId: string; workerName: string; projectId: string; date: string;
+  oldStatus?: AttStatus; oldAmount?: number;
+  newStatus?: AttStatus; fraction?: number; overtimeHours?: number;
+  note?: string; substituteName?: string; voidIt?: boolean;
+}
+export interface ApprovalRequest {
+  id: string; kind: 'attendance'; items: ApprovalItem[];
+  requestedBy: string; requestedAt: string;
+  status: 'pending' | 'approved' | 'rejected';
+  decidedAt?: string; decidedBy?: string;
+}
 export interface Settlement { id: string; workerId: string; from: string; to: string; closedAt: string; unlocked: boolean }
 export type TemplateKey = 'owner' | 'mistri' | 'worker' | 'supplier';
 export interface AppState {
@@ -98,6 +114,7 @@ export interface AppState {
   messageLog: MessageLog[]; audit: AuditEntry[]; settlements: Settlement[];
   sitePhotos: SitePhoto[]; quotations: Quotation[]; scheduledMessages: ScheduledMessage[];
   payRuns: PayRun[]; naapEntries: NaapEntry[]; stockEntries: StockEntry[]; sharedExpenses: SharedExpense[];
+  approvalRequests: ApprovalRequest[];
 }
 export const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
 /**

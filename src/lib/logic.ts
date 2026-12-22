@@ -1,4 +1,4 @@
-import type { AppOwner, AppState, Attendance, AttStatus, MsgLang, Project, RateHistory, Role, TemplateKey, Worker } from './types';
+import type { AppOwner, AppState, ApprovalItem, ApprovalRequest, Attendance, AttStatus, MsgLang, Project, RateHistory, Role, TemplateKey, Worker } from './types';
 import { DEFAULT_APP_OWNER, pkDateOf, uid } from './types';
 
 
@@ -1075,4 +1075,71 @@ export function stockSummary(state: AppState, projectId: string, lowQty: number)
   }
   const rows = [...map.values()].sort((a, b) => a.item.localeCompare(b.item));
   return { rows, totalValue: sum(rows.map(r => r.value)), low: rows.filter(r => r.qty <= lowQty) };
+}
+
+/* ---------- Owner approval: guzri tareekh / lagi haazri badalna ---------- */
+/** Approval kab chahiye: owner ke ilawa koi (munshi) guzri tareekh mein
+ *  kuch add/change kare, ya pehle se lagi haazri badle/hataye.
+ *  Aaj ki nayi haazri baghair approval lagti hai; owner khud kabhi
+ *  apni approval nahi mangta. */
+export function needsOwnerApproval(args: { role: Role; date: string; todayStr: string; existing?: Attendance | null; newStatus?: AttStatus; voidIt?: boolean }): boolean {
+  if (args.role === 'owner') return false;
+  if (args.date < args.todayStr) return true;
+  const ex = args.existing && !args.existing.voided ? args.existing : null;
+  if (!ex) return false;
+  if (args.voidIt) return true;
+  return !!args.newStatus && args.newStatus !== ex.status;
+}
+export function pendingApprovals(state: AppState): ApprovalRequest[] {
+  return (state.approvalRequests ?? []).filter(r => r.status === 'pending');
+}
+/** Request banao (state mein jodta hai, sync se owner tak jayegi). */
+export function addApprovalRequest(state: AppState, items: ApprovalItem[], requestedBy: string): ApprovalRequest {
+  const req: ApprovalRequest = {
+    id: uid(), kind: 'attendance', items, requestedBy,
+    requestedAt: new Date().toISOString(), status: 'pending',
+  };
+  (state.approvalRequests ??= []).unshift(req);
+  return req;
+}
+/** Owner ka faisla: approve par har item asal haazri mein lagta hai
+ *  (rate us tareekh ka, badli mehfooz), reject par kuch nahi lagta.
+ *  Dono surat audit ke liye request mehfooz rehti hai, delete nahi. */
+export function decideApproval(state: AppState, id: string, approve: boolean, decidedBy: string): number {
+  const req = (state.approvalRequests ?? []).find(r => r.id === id);
+  if (!req || req.status !== 'pending') return 0;
+  req.status = approve ? 'approved' : 'rejected';
+  req.decidedAt = new Date().toISOString(); req.decidedBy = decidedBy;
+  if (!approve) return 0;
+  let applied = 0;
+  for (const item of req.items) {
+    const w = state.workers.find(x => x.id === item.workerId);
+    if (!w) continue;
+    const existing = state.attendance.find(a => a.workerId === w.id && a.date === item.date);
+    if (item.voidIt) {
+      if (existing && !existing.voided) { existing.voided = true; applied++; }
+      continue;
+    }
+    if (!item.newStatus) continue;
+    const rate = resolveAttendanceRate(existing, state.rateHistory, w, item.date);
+    const pr = state.settings.payRules;
+    const otRate = w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier);
+    const rec: Attendance = {
+      id: existing?.id ?? uid(), workerId: w.id, projectId: w.projectId, date: item.date,
+      status: item.newStatus,
+      fraction: item.newStatus === 'fraction' ? item.fraction : undefined,
+      overtimeHours: item.newStatus === 'overtime' ? (item.overtimeHours ?? 1) : undefined,
+      overtimeHourRate: otRate, rateUsed: rate,
+      amount: attendanceAmount(item.newStatus, rate, {
+        fraction: item.fraction, overtimeHours: item.overtimeHours ?? 1, overtimeHourRate: otRate,
+        otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid,
+      }),
+      note: item.note ?? existing?.note,
+      substituteName: w.type === 'mistri' ? undefined : (item.substituteName ?? existing?.substituteName),
+      voided: false,
+    };
+    if (existing) Object.assign(existing, rec); else state.attendance.push(rec);
+    applied++;
+  }
+  return applied;
 }

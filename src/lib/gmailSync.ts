@@ -6,7 +6,7 @@ import {
   sendEmailVerification, sendPasswordResetEmail, updateProfile, reload,
   signOut, type Auth, type User,
 } from 'firebase/auth';
-import { getFirestore, doc, getDoc, setDoc, type Firestore } from 'firebase/firestore';
+import { getFirestore, doc, getDoc, setDoc, onSnapshot, type Firestore } from 'firebase/firestore';
 import type { AppState } from './types';
 import { sanitizeStateForExport } from './security';
 import { normalizeState } from './store';
@@ -372,4 +372,18 @@ export async function fetchCloudDoc(uid: string): Promise<CloudDoc | null> {
 
 export async function pushCloudDoc(uid: string, docData: CloudDoc): Promise<void> {
   await setDoc(await stateDocRef(uid), docData);
+}
+
+/** Realtime listener (v1.8.0): doosri device par kuch bhi add/change
+ *  ho to yahan khud aa jaye — manual refresh nahi. Wahi Gmail, wahi
+ *  doc; PC app aur mobile app dono isi se bandhe hain. */
+export async function watchCloudDoc(
+  uid: string,
+  cb: (cloud: CloudDoc | null) => void,
+  onError?: () => void,
+): Promise<() => void> {
+  const ref = await stateDocRef(uid);
+  return onSnapshot(ref,
+    snap => cb(snap.exists() ? snap.data() as CloudDoc : null),
+    () => onError?.());
 }

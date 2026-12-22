@@ -2,9 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, moveWorkerToSite, findDuplicateWorker, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
-import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
+import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, watchCloudDoc, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
 import { can, dueReminders, installmentStatus, kindForAction, monthlyReport, parseVoiceEntry, quotationTotals, type VoiceDraft } from './lib/phase23';
 import { t } from './lib/i18n';
@@ -164,7 +164,7 @@ export default function App() {
     const merged = mergeRestoredSecrets(cur, cloudState);
     merged.pendingChanges = 0; merged.lastSyncAt = new Date().toISOString();
     setState(merged); saveState(merged);
-    setSiteId(merged.projects[0]?.id ?? '');
+    if (!merged.projects.some(p => p.id === siteId)) setSiteId(merged.projects[0]?.id ?? '');
     markSynced(user.uid, cloud.updatedAt);
   };
   const doPush = async (user: GmailUser, st: AppState): Promise<boolean> => {
@@ -257,6 +257,44 @@ export default function App() {
     pushTimer.current = window.setTimeout(() => { void runGmailSync(gmailUser); }, 2500);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state?.updatedAt, gmailUser?.uid]);
+  // Realtime (v1.8.0): usi Gmail ki doosri device par attendance ya
+  // kuch bhi add/change ho to yahan khud update — refresh nahi.
+  // Apni hi push ki goonj ignore; dono taraf change ho to conflict
+  // sheet (hisaab khamoshi se overwrite kabhi nahi).
+  const pendingSeenRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!gmailUser || needsEmailVerification(gmailUser)) return;
+    let unsub: (() => void) | undefined; let alive = true;
+    watchCloudDoc(gmailUser.uid, cloud => {
+      if (!alive || !cloud) return;
+      const cur = stateRef.current; if (!cur) return;
+      if (cloud.updatedAt === (cur.updatedAt ?? '')) return; // apni push
+      const meta = loadSyncMeta(gmailUser.uid);
+      if (meta && cloud.updatedAt <= meta.lastSyncedAt) return; // purana
+      const localChanged = !!meta && (cur.updatedAt ?? '') > meta.lastSyncedAt;
+      if (localChanged && hasRealData(cur)) {
+        conflictRef.current = true; setGmailConflict(cloud); setSyncPhase('conflict');
+        return;
+      }
+      // Nayi approval request aayi ho to owner ko notification
+      const cloudState = parseCloudDoc(cloud);
+      const fresh = (cloudState?.approvalRequests ?? []).filter(r => r.status === 'pending' && !pendingSeenRef.current.has(r.id));
+      fresh.forEach(r => pendingSeenRef.current.add(r.id));
+      void applyCloud(gmailUser, cloud).then(() => {
+        if (fresh.length) {
+          const L2 = t(cur.settings.lang);
+          showToast('🔔 ' + L2.approvalNew + ' (' + fresh.length + ')');
+          try {
+            if ('Notification' in window && Notification.permission === 'granted') {
+              new Notification(L2.app, { body: L2.approvalNew });
+            }
+          } catch { /* notification optional */ }
+        }
+      });
+    }).then(fn => { unsub = fn; }).catch(() => { /* listener na lage to purana sync chalega */ });
+    return () => { alive = false; unsub?.(); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gmailUser?.uid]);
   useEffect(() => {
     const on = () => { const u = gmailRef.current; if (u) void runGmailSync(u); };
     window.addEventListener('online', on);
@@ -782,6 +820,56 @@ function remainingText(L: Ctx['L'], tot: { contractTotal: number; received: numb
   return tot.contractTotal > 0 ? fmtRs(tot.remaining) : `${L.contractNotSet} · ${L.received}: ${fmtRs(tot.received)}`;
 }
 
+/** Munshi ki tabdeeli approval ke liye bhejo — asal haazri tab lagegi
+ *  jab owner Accept kare. Request sync se owner ke mobile par jayegi. */
+function sendApproval(c: Ctx, items: Parameters<typeof addApprovalRequest>[1]) {
+  c.update(s2 => { addApprovalRequest(s2, items, actorLabel(s2, c.role) + ' · ' + deviceLabel()); },
+    'approval-request', items.map(it => `${it.workerName} ${it.date}`).join(', '));
+  c.showToast('🔔 ' + c.L.approvalSent);
+}
+
+/** Owner approval (v1.8.0): munshi ki guzri-tareekh / lagi-haazri
+ *  tabdeeli yahan pending dikhti hai — kis ne, kis site/bande/tareekh,
+ *  purana → naya. Owner Accept kare to lage, Reject to na lage.
+ *  Request Gmail sync se owner ke mobile par khud aati hai. */
+function ApprovalsCard(c: Ctx) {
+  const { state, L, update } = c;
+  const pending = pendingApprovals(state);
+  if (!pending.length) return null;
+  const statusLabel = (st?: string) => st ? (L[st as keyof typeof L] as string ?? st) : '—';
+  return (
+    <section className="card mb" style={{ borderColor: 'var(--danger)' }}>
+      <h3><Icon name="bell" />{L.approvalTitle} <span className="chip chip-red">{pending.length}</span></h3>
+      {'Notification' in window && Notification.permission === 'default' && (
+        <button className="btn btn-sm mb" onClick={() => { void Notification.requestPermission(); }}><Icon name="bell" size={18} />{L.notifications}</button>)}
+      {pending.map(req => (
+        <div key={req.id} className="mb">
+          <p className="small muted">{L.approvalBy}: <b>{req.requestedBy}</b> · <span className="num">{pkStamp(req.requestedAt)}</span></p>
+          {req.items.map((it, i) => (
+            <p key={i} className="small">
+              <b>{it.workerName}</b> · {state.projects.find(p => p.id === it.projectId)?.name ?? ''} · <span className="num">{it.date} · {weekdayName(it.date, state.settings.lang)}</span>
+              {' '}· {L.approvalOldNew}: <b>{statusLabel(it.oldStatus)}{it.oldAmount !== undefined ? ` (${fmtRs(it.oldAmount)})` : ''} → {it.voidIt ? L.voidIt : statusLabel(it.newStatus)}</b>
+              {it.substituteName ? ` · ${L.badli}: ${it.substituteName}` : ''}
+            </p>
+          ))}
+          {c.role === 'owner' ? (
+            <div className="row wrap mt">
+              <button className="btn btn-primary" onClick={() => {
+                let n = 0; update(s2 => { n = decideApproval(s2, req.id, true, actorLabel(s2, c.role)); }, 'approval-accept', req.items.map(it => `${it.workerName} ${it.date}`).join(', '));
+                c.success('✓ ' + L.approvalAccept + ' (' + n + ')');
+              }}>{L.approvalAccept}</button>
+              <button className="btn" onClick={() => {
+                update(s2 => { decideApproval(s2, req.id, false, actorLabel(s2, c.role)); }, 'approval-reject', req.items.map(it => `${it.workerName} ${it.date}`).join(', '));
+                c.showToast('✓ ' + L.approvalReject);
+              }}>{L.approvalReject}</button>
+            </div>
+          ) : <p className="small"><span className="chip chip-amber">{L.approvalSent}</span></p>}
+        </div>
+      ))}
+    </section>
+  );
+}
+
 /** SITE-FIRST (user order v1.7.9): pehle sites ki list, jis par click
  *  karein woh khule. Card par malik alag label ke saath (worker count
  *  mein kabhi nahi), worker count sirf asal worker. */
@@ -791,6 +879,7 @@ function SitesView(c: Ctx) {
     <div>
       {shouldShowUpdateBanner(c.updateInfo, c.updateDismissed ? c.updateInfo?.version : null) && <UpdateBanner {...c} />}
       <h2 className="section-title"><Icon name="home" size={26} />{L.sitesList}</h2>
+      <ApprovalsCard {...c} />
       {state.projects.map(pr => { const ss = siteSummary(state, pr); const tot = projectTotals(state, pr); return (
         <button key={pr.id} type="button" className="site-card site-open-card" onClick={() => c.openSite(pr.id)}>
           <span className="row wrap"><b className="grow site-open-name">{pr.name}</b>
@@ -1066,6 +1155,7 @@ function Home(c: Ctx) {
       <button className="btn btn-accent sab-haazri-btn" disabled={c.role === 'viewer'} onClick={() => setShowSabHaazri(!showSabHaazri)}>
         <Icon name="check" size={26} />{L.sabHaazri}</button>
       {showSabHaazri && <SabHaazriPanel key={c.siteId} c={c} onDone={() => setShowSabHaazri(false)} />}
+      <ApprovalsCard {...c} />
       <LaborTotalsCard {...c} />
       {site && <div className="card mb"><MalikPaisayPanel c={c} project={site} /><MushtarkaPanel c={c} project={site} /></div>}
       {reminders.installments.length > 0 && (
@@ -1111,6 +1201,15 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
   const statusLabel = (st: AttStatus) => L[st as keyof typeof L] as string ?? st;
   const apply = () => {
     if (plan.lockedNames.length) { c.showToast(L.lockedBatch + ': ' + plan.lockedNames.join(', ')); return; }
+    if (needsOwnerApproval({ role: c.role, date, todayStr: today() })) {
+      sendApproval(c, plan.rows.filter(r => r.marked).map(r => {
+        const ex = state.attendance.find(a => a.workerId === r.workerId && a.date === date && !a.voided);
+        const w = state.workers.find(x => x.id === r.workerId)!;
+        return { workerId: r.workerId, workerName: r.name, projectId: w.projectId, date,
+          oldStatus: ex?.status, oldAmount: ex?.amount, newStatus: r.status, substituteName: r.substituteName };
+      }));
+      onDone(); return;
+    }
     let snapshot: ReturnType<typeof applyBatchAttendance>['snapshot'] = [];
     let applied = 0;
     update(s => { const res = applyBatchAttendance(s, date, rows); snapshot = res.snapshot; applied = res.appliedCount; },
@@ -1247,6 +1346,13 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
       )}
       <div className="row wrap mt">
         <button className="btn btn-primary" disabled={badFraction || c.role === 'viewer' || locked} onClick={() => {
+          if (needsOwnerApproval({ role: c.role, date: rec.date, todayStr: today(), existing: rec, newStatus: edited.status })) {
+            sendApproval(c, [{ workerId: worker.id, workerName: worker.name, projectId: worker.projectId, date: rec.date,
+              oldStatus: rec.status, oldAmount: rec.amount, newStatus: edited.status,
+              fraction: edited.fraction, overtimeHours: edited.overtimeHours, note: edited.note,
+              substituteName: edited.substituteName }]);
+            onDone(); return;
+          }
           const old = structuredClone(rec);
           update(s => { Object.assign(s.attendance.find(a => a.id === rec.id)!, edited); }, 'attendance-edit', `${worker.name} — ${rec.date}`, oldLabel, newLabel);
           c.showToast('✓ ' + L.save, () => update(s => { Object.assign(s.attendance.find(a => a.id === rec.id)!, old); }, 'attendance-edit-undo', `${worker.name} — ${rec.date}`));
@@ -1359,6 +1465,13 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
   );
   const apply = () => {
     if (!plan || !target || !plan.createCount) return;
+    if (c.role !== 'owner') {
+      sendApproval(c, plan.days.filter(d => d.action === 'create').map(d => ({
+        workerId: target.id, workerName: target.name, projectId: target.projectId, date: d.date,
+        newStatus: d.status, fraction: d.fraction, overtimeHours: d.overtimeHours,
+      })));
+      onDone(); return;
+    }
     const ids: string[] = [];
     update(s => {
       // Re-plan against current state so a stale preview can never overwrite a record.
@@ -1462,6 +1575,15 @@ function AttendanceView(c: Ctx) {
   const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string; substituteName?: string } = {}) => {
     const w = state.workers.find(x => x.id === workerId)!;
     if (isLocked(state, workerId, date)) { c.showToast( L.lockedPeriod); return; }
+    const existingNow = state.attendance.find(a => a.workerId === workerId && a.date === date);
+    if (needsOwnerApproval({ role: c.role, date, todayStr: today(), existing: existingNow, newStatus: status })) {
+      sendApproval(c, [{ workerId, workerName: w.name, projectId: w.projectId, date,
+        oldStatus: existingNow && !existingNow.voided ? existingNow.status : undefined,
+        oldAmount: existingNow && !existingNow.voided ? existingNow.amount : undefined,
+        newStatus: status, fraction: extra.fraction, overtimeHours: extra.overtimeHours,
+        note: extra.note, substituteName: extra.substituteName }]);
+      return;
+    }
     update(s => {
       const existing = s.attendance.find(a => a.workerId === workerId && a.date === date);
       const rate = resolveAttendanceRate(existing, s.rateHistory, w, date);
@@ -1483,6 +1605,12 @@ function AttendanceView(c: Ctx) {
     if (isLocked(state, workerId, date)) { c.showToast(L.lockedPeriod); return; }
     const id = state.attendance.find(a => a.workerId === workerId && a.date === date && !a.voided)?.id;
     if (!id) return;
+    const recNow = state.attendance.find(a => a.id === id)!;
+    if (needsOwnerApproval({ role: c.role, date, todayStr: today(), existing: recNow, voidIt: true })) {
+      sendApproval(c, [{ workerId, workerName: w.name, projectId: w.projectId, date,
+        oldStatus: recNow.status, oldAmount: recNow.amount, voidIt: true }]);
+      return;
+    }
     if (!confirm(L.removeAtt + '?')) return;
     update(s => { s.attendance.find(a => a.id === id)!.voided = true; }, 'attendance-void', `${w.name} — ${date}`);
     c.showToast('✓ ' + L.void, () => update(s => { s.attendance.find(a => a.id === id)!.voided = false; }, 'attendance-void-undo', `${w.name} — ${date}`));

@@ -52,7 +52,7 @@ export function emptyState(): AppState {
     owners: [], projects: [], workers: [], rateHistory: [], attendance: [],
     ownerPayments: [], workerPayments: [], expenses: [], variations: [], installments: [],
     messageLog: [], audit: [], settlements: [], sitePhotos: [], quotations: [], scheduledMessages: [],
-    payRuns: [], naapEntries: [], stockEntries: [], sharedExpenses: [],
+    payRuns: [], naapEntries: [], stockEntries: [], sharedExpenses: [], approvalRequests: [],
     ownerReminderLast: {},
   };
 }
@@ -108,7 +108,7 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   s.settings.rolePins = { ...base.settings.rolePins, ...(raw.settings?.rolePins ?? {}) };
   if (!s.settings.rolePins.owner && s.settings.pinHash) s.settings.rolePins.owner = s.settings.pinHash;
   s.settings.templates = { ...structuredClone(DEFAULT_TEMPLATES), ...(raw.settings?.templates ?? {}) };
-  for (const k of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','messageLog','audit','settlements','sitePhotos','quotations','scheduledMessages','payRuns','naapEntries','stockEntries','sharedExpenses'] as const) {
+  for (const k of ['owners','projects','workers','rateHistory','attendance','ownerPayments','workerPayments','expenses','variations','installments','messageLog','audit','settlements','sitePhotos','quotations','scheduledMessages','payRuns','naapEntries','stockEntries','sharedExpenses','approvalRequests'] as const) {
     if (!Array.isArray(s[k])) (s as unknown as Record<string, unknown>)[k] = [];
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};

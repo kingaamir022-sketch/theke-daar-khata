@@ -421,3 +421,30 @@ describe('v1.7.9 — Total Dihaadiyan = site par kaam ke din (user confirm)', ()
     expect(projectTotals(s, s.projects[0]).contractTotal).toBe(3000);
   });
 });
+
+describe('v1.8.0 — owner approval: guzri tareekh / lagi haazri', () => {
+  it('munshi past-date change approval mange, owner na mange, aaj ki nayi na mange', async () => {
+    const { needsOwnerApproval, addApprovalRequest, decideApproval, pendingApprovals } = await import('../src/lib/logic');
+    const s = twoSites();
+    const existing = s.attendance[0]; // w1 2026-12-10 full
+    expect(needsOwnerApproval({ role: 'munshi', date: '2026-12-10', todayStr: '2026-12-21', existing, newStatus: 'half' })).toBe(true);
+    expect(needsOwnerApproval({ role: 'munshi', date: '2026-12-09', todayStr: '2026-12-21', existing: null, newStatus: 'full' })).toBe(true);
+    expect(needsOwnerApproval({ role: 'owner', date: '2026-12-10', todayStr: '2026-12-21', existing, newStatus: 'half' })).toBe(false);
+    expect(needsOwnerApproval({ role: 'munshi', date: '2026-12-21', todayStr: '2026-12-21', existing: null, newStatus: 'full' })).toBe(false);
+    expect(needsOwnerApproval({ role: 'munshi', date: '2026-12-21', todayStr: '2026-12-21', existing: { ...existing, date: '2026-12-21' }, newStatus: 'half' })).toBe(true);
+    // request -> reject: kuch nahi lagta
+    const req = addApprovalRequest(s, [{ workerId: 'w1', workerName: 'Rashid Mistri', projectId: 'p1', date: '2026-12-10', oldStatus: 'full', oldAmount: 1500, newStatus: 'half' }], 'Munshi · PC app');
+    expect(pendingApprovals(s)).toHaveLength(1);
+    expect(decideApproval(s, req.id, false, 'Owner')).toBe(0);
+    expect(s.attendance[0].status).toBe('full');
+    // request -> accept: lag jata hai, rate usi tareekh ka
+    const req2 = addApprovalRequest(s, [{ workerId: 'w1', workerName: 'Rashid Mistri', projectId: 'p1', date: '2026-12-10', oldStatus: 'full', oldAmount: 1500, newStatus: 'half' }], 'Munshi');
+    expect(decideApproval(s, req2.id, true, 'Owner')).toBe(1);
+    expect(s.attendance[0].status).toBe('half'); expect(s.attendance[0].amount).toBe(750);
+    expect(pendingApprovals(s)).toHaveLength(0);
+    expect(s.approvalRequests).toHaveLength(2); // audit mehfooz, delete nahi
+    // purana data normalize: approvalRequests khali list
+    const raw = twoSites(); delete (raw as Partial<AppState>).approvalRequests;
+    expect(normalizeState(raw).approvalRequests).toEqual([]);
+  });
+});
