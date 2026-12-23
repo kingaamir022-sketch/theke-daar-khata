@@ -333,7 +333,17 @@ export default function App() {
     if (m) showToast(m);
   };
   /** Mutate a clone, append audit entry, persist to IndexedDB. Balances are never stored. */
+  const lastSaveRef = useRef<{ key: string; at: number }>({ key: '', at: 0 });
   const update = (fn: (s: AppState) => void, action?: string, detail?: string, oldValue?: string, newValue?: string) => {
+    // Double-tap Save guard: wohi action+detail 1.2s ke andar dobara aaye
+    // to doosri dafa record nahi banta (cheezein double nahi hoti).
+    const ADD_ACTIONS = ['add-owner','add-site','add-worker','add-worker-other-site','owner-payment','worker-payment','expense','variation','installment','mushtarka-add','naap','stock','quotation','attendance-batch'];
+    if (action && ADD_ACTIONS.includes(action)) {
+      const key = action + '|' + (detail ?? '');
+      const now = Date.now();
+      if (lastSaveRef.current.key === key && now - lastSaveRef.current.at < 1200) return;
+      lastSaveRef.current = { key, at: now };
+    }
     if (!can(role, kindForAction(action))) { showToast( t(state?.settings.lang ?? 'ur').noPermission); return; }
     setState(prev => {
       if (!prev) return prev;
@@ -905,7 +915,7 @@ function SitesView(c: Ctx) {
       <h2 className="section-title"><Icon name="home" size={26} />{L.sitesList}</h2>
       <div className="row wrap mb"><button className="btn btn-sm" disabled={c.refreshing} onClick={() => void c.doRefresh()}><Icon name="refresh" size={18} />{L.refreshNow}</button>{c.lastRefresh && <span className="small muted num">{L.lastRefresh}: {pkStamp(c.lastRefresh)}</span>}<span className="small muted">{L.pullRefresh}</span></div>
       <ApprovalsCard {...c} />
-      {state.projects.map(pr => { const ss = siteSummary(state, pr); const tot = projectTotals(state, pr); return (
+      {state.projects.filter(pr => !pr.archived).map(pr => { const ss = siteSummary(state, pr); const tot = projectTotals(state, pr); return (
         <button key={pr.id} type="button" className="site-card site-open-card" onClick={() => c.openSite(pr.id)}>
           <span className="row wrap"><b className="grow site-open-name">{pr.name}</b>
             <span className="chip">{L.malikLabel}: {ss.owner?.name ?? ''}</span>
@@ -914,7 +924,7 @@ function SitesView(c: Ctx) {
           <span className="small num site-card-nums">{L.received}: <b className="pos">{fmtRs(ss.received)}</b> · {L.baqayaLena}: <b className="neg">{remainingText(L, tot)}</b> · {L.kulDiyaGaya}: <b>{fmtRs(ss.paidToMembers)}</b> · {L.baqaya}: <b>{fmtRs(ss.baqayaMembers)}</b> · {L.mushtarkaTotal}: <b>{fmtRs(sharedExpenseTotal(state, pr.id))}</b></span>
           <span className="chip chip-green site-open-btn">{L.openSite} →</span>
         </button>); })}
-      {!state.projects.length && <div className="card muted mb">{L.addSiteFirst}</div>}
+      {!state.projects.some(pr => !pr.archived) && <div className="card muted mb">{L.addSiteFirst}</div>}
       <button className="btn btn-accent mt" disabled={c.role === 'viewer'}
         onClick={() => { c.setPeopleForm('site'); if (c.site) c.openSite(c.site.id); c.setTab('people'); }}>+ {L.addSite}</button>
     </div>
@@ -934,7 +944,7 @@ function MalikPaisayPanel({ c, project, defaultOpen = false }: { c: Ctx; project
   const photoRef = useRef<string>('');
   const owner = state.owners.find(o => o.id === project.ownerId);
   const tot = projectTotals(state, project);
-  const rows = state.ownerPayments.filter(x => x.projectId === project.id)
+  const rows = state.ownerPayments.filter(x => x.projectId === project.id && !x.voided)
     .slice().sort((a, b) => b.date.localeCompare(a.date));
   const save = () => {
     if (!num(amt)) { c.showToast(L.amountRequired); return; }
@@ -975,7 +985,7 @@ function MalikPaisayPanel({ c, project, defaultOpen = false }: { c: Ctx; project
           </div>
           {!num(amt) && <p className="small muted mt">{L.amountRequired}</p>}
           <button type="button" className="btn btn-primary mt malik-paisay-save" disabled={c.role === 'viewer'} onClick={save}>✓ {L.save} — {L.gotMoney}</button>
-          <h4 className="sab-group">{L.malikPaisayHistory} ({rows.filter(r => !r.voided).length})</h4>
+          <h4 className="sab-group">{L.malikPaisayHistory} ({rows.length})</h4>
           {rows.map(r => (
             <div key={r.id} className={'row wrap ' + (r.voided ? 'voided' : '')}>
               <span className="grow"><span className="num">{r.date} · {weekdayName(r.date, state.settings.lang)}</span> · {r.method}{r.note ? ' · ' + r.note : ''}</span>
@@ -1005,7 +1015,7 @@ function MushtarkaPanel({ c, project }: { c: Ctx; project: AppState['projects'][
   const [date, setDate] = useState(today()); const [note, setNote] = useState('');
   const [editId, setEditId] = useState('');
   const photoRef = useRef<string>('');
-  const rows = sharedExpensesOf(state, project.id);
+  const rows = sharedExpensesOf(state, project.id).filter(x => !x.voided);
   const total = sharedExpenseTotal(state, project.id);
   const save = () => {
     if (!item.trim() || !num(amt)) { c.showToast(L.amountRequired); return; }
@@ -1052,7 +1062,7 @@ function MushtarkaPanel({ c, project }: { c: Ctx; project: AppState['projects'][
         <button type="button" className="btn btn-primary mt" disabled={c.role === 'viewer' || !item.trim() || !num(amt)} onClick={save}>
           ✓ {editId ? L.editItem : L.save} — {L.mushtarka}</button>
         {editId && <button type="button" className="btn mt" onClick={() => { setEditId(''); setItem(''); setAmt(''); setNote(''); }}>{L.cancel}</button>}
-        <h4 className="sab-group">{L.mushtarka} ({rows.filter(r => !r.voided).length}) · {L.mushtarkaTotal}: <span className="num">{fmtRs(total)}</span></h4>
+        <h4 className="sab-group">{L.mushtarka} ({rows.length}) · {L.mushtarkaTotal}: <span className="num">{fmtRs(total)}</span></h4>
         {rows.map(r => (
           <div key={r.id} className={'row wrap ' + (r.voided ? 'voided' : '')}>
             <span className="grow"><span className="num">{r.date} · {weekdayName(r.date, state.settings.lang)}</span> · <b>{r.item}</b>{r.note ? ' · ' + r.note : ''}</span>
@@ -1256,7 +1266,6 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
             <b className="person-name" title={r.name}>{r.name}</b>
             <div className="small muted num">{L.dailyRate} {fmtRs(r.rate)}
               {r.existingStatus && <> · <span className="chip chip-blue">{L.alreadyMarked}: {statusLabel(r.existingStatus)}</span></>}
-              {r.existingVoided && <> · <span className="chip chip-red">{L.void}</span></>}
               {r.substituteName && <> · <span className="chip chip-amber">{L.badli}: {r.substituteName}</span></>}
               {r.locked && <> · <span className="chip chip-red"><Icon name="lock" size={14} />{L.lockedPeriod}</span></>}
             </div>
@@ -1404,6 +1413,8 @@ function RemovedView(c: Ctx) {
       else if (item.collection === 'variations') s.variations.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'naapEntries') s.naapEntries.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'stockEntries') s.stockEntries.find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'sharedExpenses') (s.sharedExpenses ?? []).find(a => a.id === item.id)!.voided = v;
+      else if (item.collection === 'installments') s.installments.find(a => a.id === item.id)!.voided = v;
       else if (item.collection === 'workers') { const w2 = s.workers.find(a => a.id === item.id)!; w2.archived = v; w2.archivedAt = v ? new Date().toISOString() : undefined; }
       else if (item.collection === 'owners') { const o2 = s.owners.find(a => a.id === item.id)!; o2.archived = v; o2.archivedAt = v ? new Date().toISOString() : undefined; }
       else s.quotations.find(a => a.id === item.id)!.voided = v;
@@ -1696,7 +1707,6 @@ function AttendanceView(c: Ctx) {
             {w.type !== 'mistri' && activeRec?.substituteName && (
               <div className="mt"><span className="chip chip-amber">{L.aajGaya}: {activeRec.substituteName} ({L.asalBanda}: {w.name})</span></div>
             )}
-            {rec?.voided && <div className="mt"><span className="chip chip-red">{L.void}</span> <span className="small muted">{L.removeAtt}</span></div>}
             <div className="att-btns mt">
               {btns.map(b => (
                 <button key={b.st} disabled={c.role === 'viewer'} className={'att-btn' + (status === b.st ? ' sel-' + b.st : '')} onClick={() => setStatus(w.id, b.st)}>{b.label}</button>
@@ -1768,7 +1778,7 @@ function NaapForm(c: Ctx) {
   const [unit, setUnit] = useState('sq ft'); const [qty, setQty] = useState(''); const [rate, setRate] = useState('');
   const [date, setDate] = useState(today());
   if (!site) return null;
-  const rows = (state.naapEntries ?? []).filter(n => n.projectId === site.id);
+  const rows = (state.naapEntries ?? []).filter(n => n.projectId === site.id && !n.voided);
   return (
     <div className="card mb"><h3><Icon name="box" />{L.naap}</h3>
       <p className="small muted">sq ft × Rs — {L.earned} {L.naap}</p>
@@ -1795,7 +1805,11 @@ function NaapForm(c: Ctx) {
           <div key={n.id} className={'row wrap ' + (n.voided ? 'voided' : '')}>
             <span className="grow"><span className="num">{n.date} · {weekdayName(n.date, state.settings.lang)}</span> · {w?.name} · {n.description} — {n.qty} {n.unit} × {fmtRs(n.unitRate)}</span>
             <b className="num">{fmtRs(n.amount)}</b>
-            {n.voided ? <span className="chip chip-red">{L.void}</span> :
+            {n.voided ? <><span className="chip chip-red">{L.void}</span>
+              <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => {
+                update(s => { s.naapEntries.find(x => x.id === n.id)!.voided = false; }, 'void-undo', `${w?.name} Naap`);
+                c.showToast('✓ ' + L.restoreItem);
+              }}>↺ {L.restoreItem}</button></> :
               <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => {
                 update(s => { s.naapEntries.find(x => x.id === n.id)!.voided = true; }, 'void', `${w?.name} Naap ${fmtRs(n.amount)}`);
                 c.showToast('✓ ' + L.void, () => update(s => { s.naapEntries.find(x => x.id === n.id)!.voided = false; }, 'void-undo', `${w?.name} Naap`));
@@ -1814,6 +1828,7 @@ function Money(c: Ctx) {
   const [expCat, setExpCat] = useState('Cement'); const [expAmt, setExpAmt] = useState('');
   const [expSupplier, setExpSupplier] = useState(''); const [expDate, setExpDate] = useState(today()); const [expNote, setExpNote] = useState('');
   const [varDesc, setVarDesc] = useState(''); const [varAmt, setVarAmt] = useState('');
+  const [showRemovedMoney, setShowRemovedMoney] = useState(false);
   const [instLabel, setInstLabel] = useState(''); const [instAmt, setInstAmt] = useState(''); const [instDate, setInstDate] = useState(today());
   const photoRef = useRef<string>(''); const expPhotoRef = useRef<string>('');
   if (!site) return <div className="card muted">{L.empty} — {L.addSite} ({L.people})</div>;
@@ -1830,12 +1845,18 @@ function Money(c: Ctx) {
     update(s => { (s[collection].find(x => x.id === id) as { voided: boolean }).voided = true; }, 'void', label);
     c.showToast('✓ ' + L.void, () => update(s => { (s[collection].find(x => x.id === id) as { voided: boolean }).voided = false; }, 'void-undo', label));
   };
+  const restoreWithUndo = (collection: 'ownerPayments' | 'workerPayments' | 'expenses' | 'variations', id: string, label: string) => {
+    update(s => { (s[collection].find(x => x.id === id) as { voided: boolean }).voided = false; }, 'void-undo', label);
+    c.showToast('✓ ' + L.restoreItem);
+  };
   const wp = state.workers.find(w => w.id === wpWorker);
   const wpLed = wp ? workerLedger(state, wp.id) : null;
 
   return (
     <div>
       <h2 className="section-title"><Icon name="wallet" size={26} />{L.money}</h2><p className="page-sub">{site.name}</p>
+      <div className="row wrap mb"><button className={'btn' + (showRemovedMoney ? ' btn-accent' : '')} onClick={() => setShowRemovedMoney(!showRemovedMoney)}>{L.removed} <span className="chip chip-amber">{removedItems(state, site.id).length}</span></button></div>
+      {showRemovedMoney && <div className="card mb"><RemovedView {...c} /></div>}
       <VoiceEntry {...c} />
       <div className="card mb">
         <div className="row wrap"><b className="grow">{owner?.name}</b><span className="chip">{L[site.status]}</span></div>
@@ -1888,11 +1909,12 @@ function Money(c: Ctx) {
           {wp && <button className="btn" onClick={() => slip(wp.name, num(wpAmt), wpDate, (wpLed?.balance ?? 0) - num(wpAmt))}><Icon name="file" />{L.printSlip}</button>}
         </div>
         <div className="mt">
-          {state.workerPayments.filter(p => p.projectId === site.id).slice(0, 15).map(p => {
+          {state.workerPayments.filter(p => p.projectId === site.id && !p.voided).slice(0, 15).map(p => {
             const w = state.workers.find(x => x.id === p.workerId);
             return <div key={p.id} className={'row wrap ' + (p.voided ? 'voided' : '')}>
               <span className="grow"><span className="num">{p.date} · {weekdayName(p.date, state.settings.lang)}</span> · {w?.name} · {p.type} {p.note}</span><b className="num">{fmtRs(p.amount)}</b>
-              {p.voided ? <span className="chip chip-red">{L.void}</span> : <>
+              {p.voided ? <><span className="chip chip-red">{L.void}</span>
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => restoreWithUndo('workerPayments', p.id, `${w?.name} ${fmtRs(p.amount)}`)}>↺ {L.restoreItem}</button></> : <>
                 <button className="btn btn-sm" onClick={() => w && slip(w.name, p.amount, p.date, workerLedger(state, w.id).balance)}><Icon name="file" size={19} /></button>
                 <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('workerPayments', p.id, `${w?.name} ${fmtRs(p.amount)}`)}>{L.voidIt}</button></>}
             </div>;
@@ -1919,10 +1941,11 @@ function Money(c: Ctx) {
           expPhotoRef.current = ''; setExpAmt(''); setExpNote(''); c.success('✓ ' + L.save);
         }}>✓ {L.save}</button>
         <div className="mt">
-          {state.expenses.filter(e => e.projectId === site.id).map(e => (
+          {state.expenses.filter(e => e.projectId === site.id && !e.voided).map(e => (
             <div key={e.id} className={'row wrap ' + (e.voided ? 'voided' : '')}>
               <span className="grow"><span className="num">{e.date} · {weekdayName(e.date, state.settings.lang)}</span> · {catLabel(e.category, state.settings.lang)} {e.note}{e.photo ? ' · ' + L.photo : ''}</span><b className="num">{fmtRs(e.amount)}</b>
-              {e.voided ? <span className="chip chip-red">{L.void}</span> :
+              {e.voided ? <><span className="chip chip-red">{L.void}</span>
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => restoreWithUndo('expenses', e.id, `${e.category} ${fmtRs(e.amount)}`)}>↺ {L.restoreItem}</button></> :
                 <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('expenses', e.id, `${e.category} ${fmtRs(e.amount)}`)}>{L.voidIt}</button>}
             </div>
           ))}
@@ -1940,9 +1963,11 @@ function Money(c: Ctx) {
             update(s => s.variations.unshift({ id: uid(), projectId: site.id, date: today(), description: varDesc, amount: num(varAmt), voided: false }),
               'variation', `${varDesc} — ${fmtRs(num(varAmt))}`); setVarDesc(''); setVarAmt('');
           }}>✓ {L.add}</button>
-          {state.variations.filter(v => v.projectId === site.id).map(v => (
-            <div key={v.id} className={'row wrap mt ' + (v.voided ? 'voided' : '')}><span className="grow">{v.description}</span><b className="num">{fmtRs(v.amount)}</b>
-              {!v.voided && <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('variations', v.id, v.description)}>{L.voidIt}</button>}</div>
+          {state.variations.filter(v => v.projectId === site.id && !v.voided).map(v => (
+            <div key={v.id} className={'row wrap mt ' + (v.voided ? 'voided' : '')}><span className="grow"><span className="num">{v.date} · {weekdayName(v.date, state.settings.lang)}</span> · {v.description}</span><b className="num">{fmtRs(v.amount)}</b>
+              {v.voided ? <><span className="chip chip-red">{L.void}</span>
+                <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => restoreWithUndo('variations', v.id, v.description)}>↺ {L.restoreItem}</button></>
+              : <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() => voidWithUndo('variations', v.id, v.description)}>{L.voidIt}</button>}</div>
           ))}
         </div>
         <div className="card"><h3><Icon name="calendar" />{L.installment}</h3>
@@ -1953,7 +1978,7 @@ function Money(c: Ctx) {
             update(s => s.installments.push({ id: uid(), projectId: site.id, label: instLabel, amount: num(instAmt), dueDate: instDate, paid: false }),
               'installment', `${instLabel} — ${fmtRs(num(instAmt))} — ${instDate}`); setInstLabel(''); setInstAmt('');
           }}>✓ {L.add}</button>
-          {state.installments.filter(i => i.projectId === site.id).map(i => (
+          {state.installments.filter(i => i.projectId === site.id && !i.voided).map(i => (
             <div key={i.id} className="row wrap mt"><span className="grow">{i.label} · <span className="num">{i.dueDate}</span></span><b className="num">{fmtRs(i.amount)}</b>
               {i.paid ? <span className="chip chip-green">✓ {L.paid}</span> : i.dueDate < today() ? <span className="chip chip-red">{L.overdue}</span> : <span className="chip chip-blue">{L.upcoming}</span>}
               {!i.paid && <button className="btn btn-sm" onClick={() => update(s => { s.installments.find(x => x.id === i.id)!.paid = true; }, 'installment-paid', i.label)}>✓</button>}
@@ -2137,7 +2162,7 @@ function QuotationView(c: Ctx) {
           <button className="btn" disabled={!clientName} onClick={() => printQuote({ clientName, clientPhone, siteName, items, discount: num(discount), notes, date: today() })}><Icon name="file" />PDF / {L.printSlip}</button>
         </div>
       </div>
-      {state.quotations.map(q => { const t2 = quotationTotals(q.items, q.discount); return (
+      {state.quotations.filter(q => !q.voided).map(q => { const t2 = quotationTotals(q.items, q.discount); return (
         <div key={q.id} className={'card mb row wrap ' + (q.voided ? 'voided' : '')}>
           <div className="grow"><b>{q.clientName}</b> <span className="muted small num">{q.date} · {q.siteName}</span>
             <div className="small">{q.items.map(i => i.description).filter(Boolean).join(' · ')}</div></div>
@@ -2145,7 +2170,9 @@ function QuotationView(c: Ctx) {
           <button className="btn btn-sm" onClick={() => printQuote(q)}><Icon name="file" size={19} />PDF</button>
           {!q.voided && <button className="btn btn-sm" disabled={c.role !== 'owner'}
             onClick={() => update(s => { s.quotations.find(x => x.id === q.id)!.voided = true; }, 'quotation-void', q.clientName)}>{L.voidIt}</button>}
-          {q.voided && <span className="chip chip-red">{L.void}</span>}
+          {q.voided && <><span className="chip chip-red">{L.void}</span>
+            <button className="btn btn-sm" disabled={c.role !== 'owner'}
+              onClick={() => { update(s => { s.quotations.find(x => x.id === q.id)!.voided = false; }, 'quotation-restore', q.clientName); c.showToast('✓ ' + L.restoreItem); }}>↺ {L.restoreItem}</button></>}
         </div>); })}
       {!state.quotations.length && <EmptyState text={L.empty} />}
     </div>
@@ -2158,6 +2185,7 @@ function People(c: Ctx) {
   const setShow = (v: '' | 'owner' | 'site' | 'worker') => { setShowRaw(v); c.setPeopleForm(''); };
   useEffect(() => { if (c.peopleForm) setShowRaw(c.peopleForm); }, [c.peopleForm]);
   const [workerSite, setWorkerSite] = useState('');
+  const [showRemovedPeople, setShowRemovedPeople] = useState(false);
   const [moveTarget, setMoveTarget] = useState<Record<string, string>>({});
   const [name, setName] = useState(''); const [phone, setPhone] = useState('');
   const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
@@ -2193,7 +2221,9 @@ function People(c: Ctx) {
         <button className="btn btn-primary" disabled={c.role === 'viewer'} onClick={() => setShow('owner')}>+ {L.addOwner}</button>
         <button className="btn btn-primary" disabled={c.role === 'viewer'} onClick={() => setShow('site')}>+ {L.addSite}</button>
         <button className="btn btn-accent" disabled={c.role === 'viewer'} onClick={() => setShow('worker')}>+ {L.addWorker}</button>
+        <button className={'btn' + (showRemovedPeople ? ' btn-accent' : '')} onClick={() => setShowRemovedPeople(!showRemovedPeople)}>{L.removed} <span className="chip chip-amber">{removedItems(state, c.site?.id).length}</span></button>
       </div>
+      {showRemovedPeople && <div className="card mb"><RemovedView {...c} /></div>}
       {show && (
         <div className="card mb"><h3>{show === 'owner' ? L.addOwner : show === 'site' ? L.addSite : L.addWorker}</h3>
           <label className="f">{L.name}</label><input className="input" value={name} onChange={e => setName(e.target.value)} />
@@ -2230,7 +2260,7 @@ function People(c: Ctx) {
             {!state.projects.length && <p><span className="chip chip-red">{L.addSiteFirst}</span></p>}
             <label className="f">{L.memberSite}</label><select className="input" value={workerSite || c.siteId} onChange={e => setWorkerSite(e.target.value)}>
               <option value="">{L.pickSiteFirst}</option>
-              {state.projects.map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
+              {state.projects.filter(p => !p.archived).map(p => <option key={p.id} value={p.id}>{p.name}</option>)}</select>
             {malikDup && <p><span className="chip chip-red">⚠ {L.malikNotWorker}: {malikDup.name}</span></p>}
             {dupWorker && <p><span className="chip chip-red">⚠ {L.duplicateMember}: {dupWorker.name} · <span className="num">{dupWorker.phone}</span> — {state.projects.find(pr => pr.id === dupWorker.projectId)?.name}</span>{' '}
               <button type="button" className="btn btn-sm" onClick={() => { c.setSiteId(dupWorker.projectId); c.setLedgerPerson(dupWorker.id); }}>{L.duplicateOpen}</button>{' '}
@@ -2286,7 +2316,8 @@ function People(c: Ctx) {
           <span className="row wrap person-actions"><button className="btn btn-sm ledger-btn" onClick={() => c.setLedgerPerson(o.id)}>{L.ledger}</button>
           {c.role === 'owner' && <button className="btn btn-sm" onClick={() => removePerson(c, o.id, o.name, sum(tot.map(x => x.remaining)))}>✕ {L.removePerson}</button>}</span></div>;
       })}
-      <h3>{L.worker} / {L.supplier}{c.site ? ` — ${c.site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {c.site ? siteWorkers(state, c.site.id).length : 0}</span></h3>
+      <h3>{L.worker} / {L.supplier}{c.site ? ` — ${c.site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {c.site ? siteWorkers(state, c.site.id).length : 0}</span>
+</h3>
       {activeWorkers(state).filter(w => !!c.site && w.projectId === c.site.id).map(w => { const led = workerLedger(state, w.id); return (
         <div key={w.id} className="card mb person-card"><Avatar name={w.name} />
           <div className="grow person-main"><b className="person-name" title={w.name}>{w.name}</b> <span className="chip">{L[w.type]}</span>
@@ -2308,7 +2339,7 @@ function People(c: Ctx) {
           {c.role !== 'viewer' && state.projects.length > 1 && <span className="row wrap">
             <select className="input" style={{ maxWidth: 190 }} value={moveTarget[w.id] ?? ''} onChange={e => setMoveTarget(m => ({ ...m, [w.id]: e.target.value }))}>
               <option value="">{L.moveToSite}</option>
-              {state.projects.filter(pr => pr.id !== w.projectId).map(pr => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
+              {state.projects.filter(pr => !pr.archived && pr.id !== w.projectId).map(pr => <option key={pr.id} value={pr.id}>{pr.name}</option>)}
             </select>
             <button className="btn btn-sm" disabled={!moveTarget[w.id]} onClick={() => {
               const target = moveTarget[w.id];
@@ -2357,11 +2388,11 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
     if (!msg) return;
     let rows = '';
     if (w) {
-      rows = state.attendance.filter(a => a.workerId === w.id).sort((a, b) => a.date.localeCompare(b.date))
+      rows = state.attendance.filter(a => a.workerId === w.id && !a.voided).sort((a, b) => a.date.localeCompare(b.date))
         .map(a => `<tr><td>${a.date} · ${weekdayName(a.date, state.settings.lang)}</td><td>${a.status}${a.substituteName ? ` (${L.badli}: ${escHtml(a.substituteName)})` : ''}${a.voided ? ' (VOID)' : ''}</td><td>${fmtRs(a.rateUsed)}</td><td>${a.voided ? '—' : fmtRs(a.amount)}</td></tr>`).join('')
-        + state.workerPayments.filter(p => p.workerId === w.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
+        + state.workerPayments.filter(p => p.workerId === w.id && !p.voided).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.type}${p.voided ? ' (VOID)' : ''}</td><td></td><td>-${fmtRs(p.amount)}</td></tr>`).join('');
     } else if (owner) {
-      rows = state.ownerPayments.filter(p => p.ownerId === owner.id).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
+      rows = state.ownerPayments.filter(p => p.ownerId === owner.id && !p.voided).map(p => `<tr><td>${p.date} · ${weekdayName(p.date, state.settings.lang)}</td><td>${p.method}${p.voided ? ' (VOID)' : ''}</td><td></td><td>${fmtRs(p.amount)}</td></tr>`).join('');
     }
     printHtml(L.statement, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${escHtml(msg.name)} — ${L.statement}</h2>
       <table>${rows}</table><pre style="white-space:pre-wrap;font-family:inherit">${escHtml(msg.text)}</pre>`);
@@ -2506,7 +2537,13 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
         <button className="btn btn-sm" onClick={ledgerCsv}><Icon name="download" />{L.ledgerCsv}</button></div>
         {(() => { const t = buildLedgerRows(state, personId);
           const removeFor = (r: (typeof t.rows)[number]) => {
-            if (r.voided) return <span className="chip chip-red">{L.void}</span>;
+            if (r.voided) {
+              const coll2 = r.kind === 'attendance' ? 'attendance' : r.kind === 'ownerPayment' ? 'ownerPayments' : r.kind === 'expense' ? 'expenses' : r.kind === 'naap' ? 'naapEntries' : 'workerPayments';
+              return <span className="row wrap"><span className="chip chip-red">{L.void}</span>
+                <button className="btn btn-sm" disabled={c.role === 'viewer' || (r.kind !== 'attendance' && c.role !== 'owner')}
+                  onClick={() => { update(s2 => { ((s2 as unknown as Record<string, { id: string; voided?: boolean }[]>)[coll2].find(x => x.id === r.id)!).voided = false; },
+                    r.kind === 'attendance' ? 'attendance-void-undo' : 'void-undo', `${(owner ?? w)?.name} — ${r.date}`); c.showToast('✓ ' + L.restoreItem); }}>↺ {L.restoreItem}</button></span>;
+            }
             if (c.role === 'viewer') return <span className="muted small">—</span>;
             if (r.kind === 'attendance') return <span className="row wrap">
               <button className="btn btn-sm" onClick={() => setEditId(r.id)}>✎ {L.editAtt}</button>
@@ -2521,7 +2558,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
             <div className="table-wrap"><table className="ledger-table"><thead><tr>
               <th>{L.date}</th><th>{L.colDetail}</th><th>{L.colRate}</th><th>{L.colEarned}</th><th>{L.colPaid}</th><th>{L.colBalance}</th><th>{L.colRemove}</th>
             </tr></thead><tbody>
-              {[...t.rows].reverse().map(r => (
+              {[...t.rows].filter(r => !r.voided).reverse().map(r => (
                 <tr key={r.id} className={r.voided ? 'voided' : ''}>
                   <td className="num">{r.date}<div className="small muted">{weekdayName(r.date, state.settings.lang)}</div></td>
                   <td>{r.kind === 'attendance' ? <span className="chip">{L[r.label as 'full' | 'half' | 'absent' | 'overtime' | 'fraction']}</span> : <b>{r.label}</b>}
@@ -2888,9 +2925,14 @@ function StockView(c: Ctx) {
         </tbody></table></div>
       ) : <p className="muted mt">{L.empty}</p>}
       {state.stockEntries.filter(e => e.projectId === site.id && !e.voided).slice(-8).reverse().map(e => (
-        <div key={e.id} className="row between small mt">
+        <div key={e.id} className={'row between small mt' + (e.voided ? ' voided' : '')}>
           <span>{fmtDateWeek(e.date, state.settings.lang)} · {e.item} — {e.direction === 'in' ? '+' : '−'}{e.qty} {e.unit} · {fmtRs(e.qty * e.unitRate)}</span>
-          {c.role === 'owner' && <button className="btn btn-sm btn-ghost" onClick={() => {
+          {e.voided ? <><span className="chip chip-red">{L.void}</span>
+            {c.role === 'owner' && <button className="btn btn-sm" onClick={() => {
+              update(s2 => { s2.stockEntries.find(x => x.id === e.id)!.voided = false; }, 'void-undo', e.item);
+              c.showToast('✓ ' + L.restoreItem);
+            }}>↺ {L.restoreItem}</button>}</>
+          : c.role === 'owner' && <button className="btn btn-sm btn-ghost" onClick={() => {
             update(s2 => { s2.stockEntries.find(x => x.id === e.id)!.voided = true; }, 'void', `${e.item} ${e.direction} ${e.qty} ${e.unit}`);
             c.showToast('✓ ' + L.void, () => update(s2 => { s2.stockEntries.find(x => x.id === e.id)!.voided = false; }, 'void-undo', e.item));
           }}>{L.voidIt}</button>}

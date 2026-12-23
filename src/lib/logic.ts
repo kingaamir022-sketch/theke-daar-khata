@@ -185,26 +185,71 @@ export function dedupeById(state: AppState): number {
   }
   return removed;
 }
-/** Bilkul wohi payment do dafa (wohii site/banda, tareekh, raqam,
- *  tareeqa, note) — sync par dono device se add ho jane se banti hai
- *  (malik received 30,000 se 60,000 wala shak). Doosri void ho jati
- *  hai, Hatayi gayi se restore mumkin, delete kabhi nahi. */
-export function voidExactDuplicatePayments(state: AppState): number {
+/** Bilkul wohi record do dafa (wohii site/banda, tareekh, raqam, note) —
+ *  double-tap Save ya sync par dono device se add ho jane se banta hai
+ *  (malik received 30,000 se 60,000 wala shak). Doosra void ho jata
+ *  hai, Hatayi gayi se restore mumkin, delete kabhi nahi. Har qism:
+ *  malik payment, worker payment, mushtarka, kharcha, variation,
+ *  naap, stock, installment. Dobara chalane par 0 (idempotent). */
+export function voidExactDuplicateRecords(state: AppState): number {
   let n = 0;
-  const seenOwner = new Set<string>();
-  for (const p of state.ownerPayments) {
-    if (p.voided) continue;
-    const key = [p.projectId, p.ownerId, p.date, p.amount, p.method, (p.note ?? '').trim()].join('|');
-    if (seenOwner.has(key)) { p.voided = true; n++; } else seenOwner.add(key);
-  }
-  const seenWorker = new Set<string>();
-  for (const p of state.workerPayments) {
-    if (p.voided) continue;
-    const key = [p.projectId, p.workerId, p.date, p.amount, p.type, (p.note ?? '').trim()].join('|');
-    if (seenWorker.has(key)) { p.voided = true; n++; } else seenWorker.add(key);
+  const sweep = <T extends { voided?: boolean }>(list: T[] | undefined, keyOf: (r: T) => string) => {
+    const seen = new Set<string>();
+    for (const r of list ?? []) {
+      if (r.voided) continue;
+      const key = keyOf(r);
+      if (seen.has(key)) { r.voided = true; n++; } else seen.add(key);
+    }
+  };
+  sweep(state.ownerPayments, p => [p.projectId, p.ownerId, p.date, p.amount, p.method, (p.note ?? '').trim()].join('|'));
+  sweep(state.workerPayments, p => [p.projectId, p.workerId, p.date, p.amount, p.type, (p.note ?? '').trim()].join('|'));
+  sweep(state.sharedExpenses, p => [p.projectId, p.date, normalizePersonName(p.item), p.amount, (p.note ?? '').trim()].join('|'));
+  sweep(state.expenses, p => [p.projectId, p.date, p.category, p.amount, p.supplierId ?? '', (p.note ?? '').trim()].join('|'));
+  sweep(state.variations, p => [p.projectId, p.date, normalizePersonName(p.description), p.amount].join('|'));
+  sweep(state.naapEntries, p => [p.projectId, p.workerId, p.date, normalizePersonName(p.description), p.qty, p.unit, p.unitRate].join('|'));
+  sweep(state.stockEntries, p => [p.projectId, p.date, normalizePersonName(p.item), p.qty, p.unit, p.unitRate, p.direction].join('|'));
+  sweep(state.installments, p => [p.projectId, normalizePersonName(p.label), p.amount, p.dueDate].join('|'));
+  return n;
+}
+/** Purana naam (tests/imports) — ab sab record qismon par lagta hai. */
+export const voidExactDuplicatePayments = voidExactDuplicateRecords;
+
+/** Duplicate malik (wohii naam + mobile, ya mobile khali ho to wohii naam)
+ *  merge: site/payment asal malik par, duplicate archive (delete nahi).
+ *  Alag mobile wale ek-naam malik alag rehte hain. */
+export function mergeDuplicateOwners(state: AppState): number {
+  let n = 0; const byKey = new Map<string, string>();
+  for (const o of state.owners) {
+    if (o.archived) continue;
+    const key = normalizePersonName(o.name) + '|' + normalizePhone(o.phone);
+    const keepId = byKey.get(key);
+    if (!keepId) { byKey.set(key, o.id); continue; }
+    for (const pr of state.projects) if (pr.ownerId === o.id) pr.ownerId = keepId;
+    for (const pay of state.ownerPayments) if (pay.ownerId === o.id) pay.ownerId = keepId;
+    o.archived = true; o.archivedAt = new Date().toISOString(); n++;
   }
   return n;
 }
+/** Duplicate site (wohii naam + wohii malik) merge: saare record asal
+ *  site par, duplicate site archive — list mein ek hi site dikhegi,
+ *  hisaab ek rupiya nahi badalta, kuch delete nahi hota. */
+export function mergeDuplicateSites(state: AppState): number {
+  let n = 0; const byKey = new Map<string, string>();
+  for (const pr of state.projects) {
+    if (pr.archived) continue;
+    const key = normalizePersonName(pr.name) + '|' + pr.ownerId;
+    const keepId = byKey.get(key);
+    if (!keepId) { byKey.set(key, pr.id); continue; }
+    const lists = [state.workers, state.attendance, state.ownerPayments, state.workerPayments,
+      state.expenses, state.variations, state.installments, state.naapEntries ?? [],
+      state.stockEntries ?? [], state.sharedExpenses ?? [], state.sitePhotos, state.payRuns,
+      state.approvalRequests ?? []] as { projectId: string }[][];
+    for (const list of lists) for (const r of list) if (r.projectId === pr.id) r.projectId = keepId;
+    pr.archived = true; n++;
+  }
+  return n;
+}
+export const activeProjects = (state: AppState) => state.projects.filter(p => !p.archived);
 /**
  * Duplicate record ko asal member mein merge karo — kuch hard-delete nahi:
  * haazri/paisay/naap/rate-history asal bande ke khate mein aa jate hain,
@@ -562,7 +607,7 @@ export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; 
 }
 
 export interface RemovedItem {
-  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations' | 'naapEntries' | 'stockEntries' | 'workers' | 'owners';
+  collection: 'attendance' | 'workerPayments' | 'ownerPayments' | 'expenses' | 'variations' | 'quotations' | 'naapEntries' | 'stockEntries' | 'sharedExpenses' | 'installments' | 'workers' | 'owners';
   id: string; date: string; person: string; label: string; detail: string; amount: number; voidedAt?: string;
 }
 /** Everything ever voided (removed) — attendance, payments, expenses, variations, quotations. Never hard-deleted. */
@@ -601,6 +646,12 @@ export function removedItems(state: AppState, projectId?: string): RemovedItem[]
   }
   for (const e of (state.stockEntries ?? []).filter(x => x.voided && inSite(x.projectId))) {
     items.push({ collection: 'stockEntries', id: e.id, date: e.date, person: '', label: e.item, detail: `${e.direction === 'in' ? 'In' : 'Out'} ${e.qty} ${e.unit}`, amount: e.qty * e.unitRate, voidedAt: voidedAt(e.item, e.date) });
+  }
+  for (const e of (state.sharedExpenses ?? []).filter(x => x.voided && inSite(x.projectId))) {
+    items.push({ collection: 'sharedExpenses', id: e.id, date: e.date, person: '', label: e.item, detail: e.note ?? '', amount: e.amount, voidedAt: voidedAt(e.item, e.date) });
+  }
+  for (const i of state.installments.filter(x => x.voided && inSite(x.projectId))) {
+    items.push({ collection: 'installments', id: i.id, date: i.dueDate, person: '', label: i.label, detail: '', amount: i.amount, voidedAt: voidedAt(i.label, i.dueDate) });
   }
   for (const w of state.workers.filter(x => x.archived && inSite(x.projectId))) {
     items.push({ collection: 'workers', id: w.id, date: w.archivedAt ? pkDateOf(w.archivedAt) : '', person: w.name, label: w.type, detail: '', amount: workerLedger(state, w.id).balance, voidedAt: w.archivedAt });
@@ -860,7 +911,8 @@ export const siteMembers = (state: AppState, projectId: string) => siteWorkers(s
  *  (v1.7.4 bug fix: siteId khali rehne se naya member baghair site ke
  *  save ho jata tha aur list mein nazar hi nahi aata tha.) */
 export function resolveSiteId(state: AppState, siteId: string): string {
-  return state.projects.some(p => p.id === siteId) ? siteId : (state.projects[0]?.id ?? '');
+  const act = activeProjects(state);
+  return act.some(p => p.id === siteId) ? siteId : (act[0]?.id ?? '');
 }
 
 /** Member ko doosri site (makan) mein bhejo: us ki haazri/paisay bhi

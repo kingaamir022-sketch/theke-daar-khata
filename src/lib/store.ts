@@ -1,7 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
 import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
-import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, ensurePersonLinks, mergeAllDuplicateWorkers, voidDuplicateAttendance, dedupeById, voidExactDuplicatePayments } from './logic';
+import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, ensurePersonLinks, mergeAllDuplicateWorkers, voidDuplicateAttendance, dedupeById, voidExactDuplicateRecords, mergeDuplicateOwners, mergeDuplicateSites } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
 class TdkDb extends Dexie {
@@ -113,8 +113,10 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};
   dedupeById(s); // sync se wohi record do dafa aaye to ek
-  const dupPay = voidExactDuplicatePayments(s);
-  if (dupPay) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-payment-void', detail: `${dupPay} bilkul wohi payment do dafa thi, doosri void (Hatayi gayi se restore mumkin)` });
+  const dupOwners = mergeDuplicateOwners(s);
+  if (dupOwners) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-owner-merge', detail: `${dupOwners} duplicate malik asal malik mein merge` });
+  const dupSites = mergeDuplicateSites(s);
+  if (dupSites) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-site-merge', detail: `${dupSites} duplicate site asal site mein merge, hisaab same` });
   ensureSiteLinks(s); // v1.7.0 site-wise: purane record apni site se jud jayein, hisaab same
   // v1.7.8 duplicate member: wohi name + mobile dobara add ho gaya ho to
   // ek hi khata reh jaye (merge + archive, kuch delete nahi) — jitne log
@@ -124,6 +126,11 @@ export function normalizeState(raw: Partial<AppState>): AppState {
   ensurePersonLinks(s); // v1.8.3 ek banda kai sites: pehchan ek, khate alag
   const mergedDups = mergeAllDuplicateWorkers(s);
   if (mergedDups) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-merge', detail: `${mergedDups} duplicate member (name + mobile) asal khate mein merge` });
+  // Sab se aakhir mein: bilkul wohi record do dafa (double-tap/sync) —
+  // doosra void, Hatayi gayi se restore mumkin. Refresh/reopen par
+  // dobara chalane se count nahi badalta (idempotent).
+  const dupRec = voidExactDuplicateRecords(s);
+  if (dupRec) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-record-void', detail: `${dupRec} bilkul wohi record do dafa tha, doosra void (Hatayi gayi se restore mumkin)` });
   return s;
 }
 

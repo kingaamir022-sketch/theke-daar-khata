@@ -15,6 +15,8 @@ export interface Project {
   contractType?: 'total' | 'daily'; ownerDailyRate?: number;
   /** BOQ budgets per site (0 = no budget set). */
   budgetLabor?: number; budgetMaterial?: number; budgetOther?: number;
+  /** Duplicate site merge ho gayi — list mein nahi dikhti, record mehfooz. */
+  archived?: boolean;
 }
 export interface Worker {
   id: string; name: string; phone: string; type: WorkerType; projectId: string;
@@ -66,7 +68,7 @@ export interface PayRules {
 export interface SharedExpense { id: string; projectId: string; date: string; item: string; amount: number; note: string; photo?: string; voided: boolean }
 export interface Expense { id: string; projectId: string; date: string; category: string; amount: number; supplierId?: string; note: string; voided: boolean; photo?: string }
 export interface Variation { id: string; projectId: string; date: string; description: string; amount: number; voided: boolean }
-export interface Installment { id: string; projectId: string; label: string; amount: number; dueDate: string; paid: boolean }
+export interface Installment { id: string; projectId: string; label: string; amount: number; dueDate: string; paid: boolean; voided?: boolean }
 export interface MessageLog { id: string; personId: string; personName: string; phone: string; text: string; status: 'sent' | 'skipped' | 'copied' | 'sms' | 'failed' | 'scheduled'; at: string }
 export interface SitePhoto { id: string; projectId: string; date: string; caption: string; photo: string }
 export interface QuotationItem { description: string; qty: number; rate: number }
