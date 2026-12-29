@@ -1119,3 +1119,16 @@ td.num{font-size:14px}
 .open-site-bar .grow{flex:1 1 auto;min-width:0;font-size:17px}
 
 .spin{animation:tdk-spin .8s linear infinite}@keyframes tdk-spin{to{transform:rotate(360deg)}}
+
+/* v1.8.5 scaling/accessibility: 100/125/150% aur 360px par text kate nahi */
+.btn{overflow-wrap:anywhere;min-width:0}
+.input,select.input,textarea.input{max-width:100%;min-width:0;box-sizing:border-box}
+.row>*{min-width:0}
+.card{min-width:0;overflow-wrap:anywhere}
+.chip{overflow-wrap:anywhere;white-space:normal;text-align:center}
+@media(max-width:400px){
+  .btn{padding:.55rem .7rem}
+  .people-actions .btn{flex:1 1 42%}
+  h2{font-size:22px} h3{font-size:18px}
+  .pay-amt{font-size:clamp(15px,4.6vw,20px)}
+}

@@ -13,6 +13,7 @@ import { canOpenUpdateUrl, chooseInstallFlow } from './lib/installer';
 import { buildExcelBytes, parseExcelRestore } from './lib/excel';
 import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedBackup, loadPinLock, mergeRestoredSecrets, pinLockRemainingMs, registerPinFailure, safeLogoSrc, sanitizeStateForExport, savePinLock, verifyPin } from './lib/security';
 import { Icon, Logo, Avatar } from './icons';
+import { clearOutboxThrough, enqueueOutbox, makeBackupEnvelope, matchesSearch, verifyBackupData } from './lib/reliability';
 
 type Tab = 'sites' | 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
 const CAT_UR: Record<string, string> = { Cement: 'سیمنٹ', Steel: 'سریا', Sand: 'ریت', Bricks: 'اینٹیں', Transport: 'ٹرانسپورٹ', 'Tea/Food': 'چائے/کھانا', Other: 'دیگر' };
@@ -76,7 +77,6 @@ export default function App() {
     catch { return null; }
   });
   const [updateDismissed, setUpdateDismissed] = useState(false);
-  const saveTimer = useRef<number>(0);
   // Gmail login + per-Gmail cloud sync (v1.6.0). Login forced nahi.
   const [gmailUser, setGmailUser] = useState<GmailUser | null>(null);
   const [syncPhase, setSyncPhase] = useState<SyncPhase>('no-login');
@@ -177,6 +177,7 @@ export default function App() {
     const built = buildCloudDoc(st, deviceLabel(), APP_VERSION);
     if ('error' in built) { setSyncPhase('error'); showToast(built.error); return false; }
     await pushCloudDoc(user.uid, built.doc);
+    clearOutboxThrough(built.doc.updatedAt);
     markSynced(user.uid, built.doc.updatedAt);
     setState(prev => {
       if (!prev || prev.updatedAt !== st.updatedAt) return prev;
@@ -349,8 +350,13 @@ export default function App() {
       if (!prev) return prev;
       const s = structuredClone(prev); fn(s); if (!['ui-pref','role-switch','sync'].includes(action ?? '')) s.pendingChanges++; s.updatedAt = new Date().toISOString();
       if (action) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action, detail: detail ?? '', oldValue, newValue, actor: actorLabel(prev, role) });
-      window.clearTimeout(saveTimer.current);
-      saveTimer.current = window.setTimeout(() => saveState(s), 150);
+      // Offline outbox: change foran mehfooz queue mein (internet band
+      // ho tab bhi), sync kamyab hone par queue saaf. State bhi foran
+      // save — debounce par crash ho to aakhri change gum na ho.
+      if (action && !['ui-pref','role-switch','sync'].includes(action)) {
+        enqueueOutbox({ id: s.audit[0]?.id ?? uid(), at: s.updatedAt ?? new Date().toISOString(), action });
+      }
+      void saveState(s);
       return s;
     });
   };
@@ -2186,6 +2192,7 @@ function People(c: Ctx) {
   useEffect(() => { if (c.peopleForm) setShowRaw(c.peopleForm); }, [c.peopleForm]);
   const [workerSite, setWorkerSite] = useState('');
   const [showRemovedPeople, setShowRemovedPeople] = useState(false);
+  const [peopleSearch, setPeopleSearch] = useState('');
   const [moveTarget, setMoveTarget] = useState<Record<string, string>>({});
   const [name, setName] = useState(''); const [phone, setPhone] = useState('');
   const [wType, setWType] = useState<WorkerType>('mazdoor'); const [rate, setRate] = useState('1000');
@@ -2224,6 +2231,7 @@ function People(c: Ctx) {
         <button className={'btn' + (showRemovedPeople ? ' btn-accent' : '')} onClick={() => setShowRemovedPeople(!showRemovedPeople)}>{L.removed} <span className="chip chip-amber">{removedItems(state, c.site?.id).length}</span></button>
       </div>
       {showRemovedPeople && <div className="card mb"><RemovedView {...c} /></div>}
+      <input className="input mb" placeholder={L.search} value={peopleSearch} onChange={e => setPeopleSearch(e.target.value)} aria-label={L.search} />
       {show && (
         <div className="card mb"><h3>{show === 'owner' ? L.addOwner : show === 'site' ? L.addSite : L.addWorker}</h3>
           <label className="f">{L.name}</label><input className="input" value={name} onChange={e => setName(e.target.value)} />
@@ -2318,7 +2326,7 @@ function People(c: Ctx) {
       })}
       <h3>{L.worker} / {L.supplier}{c.site ? ` — ${c.site.name}` : ''} <span className="chip chip-blue">{L.siteMembersCount}: {c.site ? siteWorkers(state, c.site.id).length : 0}</span>
 </h3>
-      {activeWorkers(state).filter(w => !!c.site && w.projectId === c.site.id).map(w => { const led = workerLedger(state, w.id); return (
+      {activeWorkers(state).filter(w => !!c.site && w.projectId === c.site.id && matchesSearch(w.name + ' ' + w.phone, peopleSearch)).map(w => { const led = workerLedger(state, w.id); return (
         <div key={w.id} className="card mb person-card"><Avatar name={w.name} />
           <div className="grow person-main"><b className="person-name" title={w.name}>{w.name}</b> <span className="chip">{L[w.type]}</span>
             {w.kind === 'contract' && <span className="chip chip-blue">{L.contractWorker}</span>}
@@ -3020,7 +3028,7 @@ function Report(c: Ctx) {
         <div className="row wrap mt">
           <button className="btn btn-accent" onClick={() => { saveExcel(state); c.showToast('✓ ' + L.excelSaved); }}><Icon name="download" />{L.excelSave}</button>
           <button className="btn btn-primary" onClick={exportCsv}><Icon name="download" />{L.exportCsv}</button>
-          <button className="btn" onClick={() => { if (confirm(L.backupWarning)) download('theke-daar-khata-backup.json', JSON.stringify(sanitizeStateForExport(state), null, 2), 'application/json'); }}><Icon name="download" />JSON {L.backup}</button>
+          <button className="btn" onClick={() => { if (confirm(L.backupWarning)) (() => { const env = makeBackupEnvelope(sanitizeStateForExport(state)); const v = verifyBackupData(JSON.parse(JSON.stringify(env))); if (!v.ok) { c.showToast('✗ Backup verify nahi hua — dobara koshish karein'); return; } download('theke-daar-khata-backup.json', JSON.stringify(env, null, 2), 'application/json'); c.success('✓ Backup verify ho gaya — ' + v.summary.workers + ' bande, ' + v.summary.sites + ' site'); })(); }}><Icon name="download" />JSON {L.backup}</button>
           <button className="btn" onClick={() => printHtml(L.report, `<h1>${escHtml(signatureName(state))}</h1><p>${escHtml(ownerSignatureLine(state))}</p><h2>${L.report} — ${month}</h2>
             <table><tr><td>${L.cashIn}</td><td>${fmtRs(monthIn)}</td></tr><tr><td>${L.cashOut}</td><td>${fmtRs(monthOut)}</td></tr>
             <tr><td>${L.labor}</td><td>${fmtRs(monthLabor)}</td></tr><tr><td>${L.material}</td><td>${fmtRs(mr.material)}</td></tr>
@@ -3368,7 +3376,7 @@ function Settings(c: Ctx) {
       <div className="card mb"><h3>{L.backup} / {L.restore}</h3>
         <p className="small muted">{L.securityBackup}</p>
         <div className="row wrap">
-          <button className="btn btn-primary" onClick={() => { if (confirm(L.backupWarning)) download('theke-daar-khata-backup.json', JSON.stringify(sanitizeStateForExport(state), null, 2), 'application/json'); }}><Icon name="download" />JSON {L.backup}</button>
+          <button className="btn btn-primary" onClick={() => { if (confirm(L.backupWarning)) (() => { const env = makeBackupEnvelope(sanitizeStateForExport(state)); const v = verifyBackupData(JSON.parse(JSON.stringify(env))); if (!v.ok) { c.showToast('✗ Backup verify nahi hua — dobara koshish karein'); return; } download('theke-daar-khata-backup.json', JSON.stringify(env, null, 2), 'application/json'); c.success('✓ Backup verify ho gaya — ' + v.summary.workers + ' bande, ' + v.summary.sites + ' site'); })(); }}><Icon name="download" />JSON {L.backup}</button>
           <input className="input" style={{ maxWidth: 260 }} type="password" value={backupPw}
             onChange={e => setBackupPw(e.target.value)} placeholder={L.backupPassword} aria-label={L.backupPassword} />
           <button className="btn btn-accent" onClick={async () => {
@@ -3388,9 +3396,11 @@ function Settings(c: Ctx) {
                   if (!opened) { c.showToast(L.backupPasswordWrong); return; }
                   parsed = opened;
                 }
-                if (!parsed.workers || !parsed.projects) throw new Error('bad');
+                const v = verifyBackupData(parsed);
+                if (!v.ok || !v.state) { c.showToast('✗ Backup kharab hai — asal hisaab mehfooz hai. ' + (v.errors[0] ?? '')); return; }
+                if (!confirm('Backup verify ho gaya: ' + v.summary.workers + ' bande, ' + v.summary.sites + ' site, haazri ' + v.summary.attendance + '. Restore karein?')) return;
                 // Backup mein secrets nahi hote — is device ke PIN/token mehfooz rakho.
-                const merged = mergeRestoredSecrets(state, normalizeState(parsed));
+                const merged = mergeRestoredSecrets(state, normalizeState(v.state));
                 update(s => Object.assign(s, merged), 'restore', 'JSON backup restored'); c.showToast('✓ ' + L.restore); }
                 catch { c.showToast('✗ JSON'); } });
             }} /></label>

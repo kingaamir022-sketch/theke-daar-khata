@@ -1,12 +1,9 @@
-import { initializeApp, type FirebaseApp } from 'firebase/app';
-import {
-  getAuth, browserLocalPersistence, setPersistence, onAuthStateChanged,
-  getRedirectResult, GoogleAuthProvider, signInWithPopup, signInWithRedirect,
-  createUserWithEmailAndPassword, signInWithEmailAndPassword,
-  sendEmailVerification, sendPasswordResetEmail, updateProfile, reload,
-  signOut, type Auth, type User,
-} from 'firebase/auth';
-import { getFirestore, doc, getDoc, setDoc, onSnapshot, type Firestore } from 'firebase/firestore';
+// Firebase lazy load (v1.8.5): app khulte hi bara Firebase code load
+// nahi hota — halke mobile par app tez khulti hai. Login/sync ke
+// waqt hi dynamic import se aata hai.
+import type { FirebaseApp } from 'firebase/app';
+import type { Auth, User } from 'firebase/auth';
+import type { Firestore } from 'firebase/firestore';
 import type { AppState } from './types';
 import { sanitizeStateForExport } from './security';
 import { normalizeState } from './store';
@@ -162,15 +159,19 @@ export function saveSyncMeta(uid: string, meta: SyncMeta): void {
 
 /* ---------- Firebase (lazy init, app baghair login bhi chalti hai) ---------- */
 
-type Fb = { app: FirebaseApp; auth: Auth; db: Firestore };
+type Fb = { app: FirebaseApp; auth: Auth; db: Firestore;
+  authMod: typeof import('firebase/auth'); fsMod: typeof import('firebase/firestore') };
 let fbPromise: Promise<Fb> | null = null;
 async function fb(): Promise<Fb> {
   if (!fbPromise) {
     fbPromise = (async () => {
+      const [{ initializeApp }, authMod, fsMod] = await Promise.all([
+        import('firebase/app'), import('firebase/auth'), import('firebase/firestore'),
+      ]);
       const app = initializeApp(FIREBASE_CONFIG);
-      const auth = getAuth(app);
-      try { await setPersistence(auth, browserLocalPersistence); } catch { /* default chalega */ }
-      return { app, auth, db: getFirestore(app) };
+      const auth = authMod.getAuth(app);
+      try { await authMod.setPersistence(auth, authMod.browserLocalPersistence); } catch { /* default chalega */ }
+      return { app, auth, db: fsMod.getFirestore(app), authMod, fsMod };
     })();
   }
   return fbPromise;
@@ -191,11 +192,9 @@ export async function watchGmailUser(
   cb: (u: GmailUser | null) => void,
   onError?: (message: string) => void,
 ): Promise<() => void> {
-  const { auth } = await fb();
-  // Redirect se wapas aane par error aye to chhupao mat — asal code
-  // ke saath user ko dikhao (v1.7.1, screenshot se wajah pata chale).
-  getRedirectResult(auth).catch(e => { onError?.(gmailErrorMessage(e)); });
-  return onAuthStateChanged(auth, u => cb(toUser(u)));
+  const { auth, authMod } = await fb();
+  authMod.getRedirectResult(auth).catch(e => { onError?.(gmailErrorMessage(e)); });
+  return authMod.onAuthStateChanged(auth, u => cb(toUser(u)));
 }
 
 /** Popup fail ho to redirect par jane wale error code. */
@@ -253,18 +252,18 @@ export async function signInWithGmail(): Promise<void> {
     try { window.open(ONLINE_APP_URL, '_blank', 'noopener'); } catch { /* browser na khule to paigham hi kaafi */ }
     throw new Error('Online link browser mein khul gaya hai — wahan apni Gmail se login karke wahi data milega. PC app ke andar Gmail login nahi hota, aur PC app ka local hisaab online se khud sync nahi hoga.');
   }
-  const { auth } = await fb();
-  const provider = new GoogleAuthProvider();
+  const { auth, authMod } = await fb();
+  const provider = new authMod.GoogleAuthProvider();
   provider.setCustomParameters(GOOGLE_PROVIDER_PARAMS);
   try {
-    await signInWithPopup(auth, provider);
+    await authMod.signInWithPopup(auth, provider);
   } catch (e) {
     const code = (e as { code?: string }).code ?? '';
     // Popup wala tareeqa Edge/Chrome ki rok (popup block, third-party
     // storage, window band) se rukta hai — khud redirect par chale
     // jao, wahi page Google par jayega aur login karke wapas ayega.
     if (REDIRECT_FALLBACK_CODES.includes(code)) {
-      try { await signInWithRedirect(auth, provider); return; }
+      try { await authMod.signInWithRedirect(auth, provider); return; }
       catch (e2) { throw new Error(gmailErrorMessage(e2)); }
     }
     throw new Error(gmailErrorMessage(e));
@@ -312,11 +311,11 @@ const verifySettings = () => ({ url: ONLINE_APP_URL, handleCodeInApp: false });
 export async function signUpWithEmail(name: string, email: string, pw: string): Promise<void> {
   const bad = validateSignup(name, email, pw);
   if (bad) throw new Error(bad);
-  const { auth } = await fb();
+  const { auth, authMod } = await fb();
   try {
-    const cred = await createUserWithEmailAndPassword(auth, email.trim(), pw);
-    try { await updateProfile(cred.user, { displayName: name.trim() }); } catch { /* naam optional */ }
-    await sendEmailVerification(cred.user, verifySettings());
+    const cred = await authMod.createUserWithEmailAndPassword(auth, email.trim(), pw);
+    try { await authMod.updateProfile(cred.user, { displayName: name.trim() }); } catch { /* naam optional */ }
+    await authMod.sendEmailVerification(cred.user, verifySettings());
   } catch (e) { throw new Error(gmailErrorMessage(e)); }
 }
 
@@ -324,25 +323,25 @@ export async function signUpWithEmail(name: string, email: string, pw: string): 
 export async function signInWithEmail(email: string, pw: string): Promise<void> {
   const bad = validateLogin(email, pw);
   if (bad) throw new Error(bad);
-  const { auth } = await fb();
-  try { await signInWithEmailAndPassword(auth, email.trim(), pw); }
+  const { auth, authMod } = await fb();
+  try { await authMod.signInWithEmailAndPassword(auth, email.trim(), pw); }
   catch (e) { throw new Error(gmailErrorMessage(e)); }
 }
 
 /** Tasdeeqi email dobara bhejo (login hue account par). */
 export async function resendVerification(): Promise<void> {
-  const { auth } = await fb();
+  const { auth, authMod } = await fb();
   if (!auth.currentUser) throw new Error('Pehle login karein, phir tasdeeqi email dobara bhejein');
-  try { await sendEmailVerification(auth.currentUser, verifySettings()); }
+  try { await authMod.sendEmailVerification(auth.currentUser, verifySettings()); }
   catch (e) { throw new Error(gmailErrorMessage(e)); }
 }
 
 /** "Tasdeeq kar li" check: account taza karke verified hai ya nahi. */
 export async function refreshVerification(): Promise<boolean> {
-  const { auth } = await fb();
+  const { auth, authMod } = await fb();
   if (!auth.currentUser) return false;
   try {
-    await reload(auth.currentUser);
+    await authMod.reload(auth.currentUser);
     return !!auth.currentUser.emailVerified;
   } catch (e) { throw new Error(gmailErrorMessage(e)); }
 }
@@ -350,28 +349,30 @@ export async function refreshVerification(): Promise<boolean> {
 /** Password bhool gaye: Gmail par reset link bhejo. */
 export async function sendPasswordReset(email: string): Promise<void> {
   if (!isValidEmail(email)) throw new Error('Gmail sahi likhein, jaisay name@gmail.com');
-  const { auth } = await fb();
-  try { await sendPasswordResetEmail(auth, email.trim(), verifySettings()); }
+  const { auth, authMod } = await fb();
+  try { await authMod.sendPasswordResetEmail(auth, email.trim(), verifySettings()); }
   catch (e) { throw new Error(gmailErrorMessage(e)); }
 }
 
 export async function signOutGmail(): Promise<void> {
-  const { auth } = await fb();
-  await signOut(auth);
+  const { auth, authMod } = await fb();
+  await authMod.signOut(auth);
 }
 
 async function stateDocRef(uid: string) {
-  const { db } = await fb();
-  return doc(db, cloudDocPath(uid));
+  const { db, fsMod } = await fb();
+  return fsMod.doc(db, cloudDocPath(uid));
 }
 
 export async function fetchCloudDoc(uid: string): Promise<CloudDoc | null> {
-  const snap = await getDoc(await stateDocRef(uid));
+  const { fsMod } = await fb();
+  const snap = await fsMod.getDoc(await stateDocRef(uid));
   return snap.exists() ? snap.data() as CloudDoc : null;
 }
 
 export async function pushCloudDoc(uid: string, docData: CloudDoc): Promise<void> {
-  await setDoc(await stateDocRef(uid), docData);
+  const { fsMod } = await fb();
+  await fsMod.setDoc(await stateDocRef(uid), docData);
 }
 
 /** Realtime listener (v1.8.0): doosri device par kuch bhi add/change
@@ -383,7 +384,8 @@ export async function watchCloudDoc(
   onError?: () => void,
 ): Promise<() => void> {
   const ref = await stateDocRef(uid);
-  return onSnapshot(ref,
+  const { fsMod } = await fb();
+  return fsMod.onSnapshot(ref,
     snap => cb(snap.exists() ? snap.data() as CloudDoc : null),
     () => onError?.());
 }
