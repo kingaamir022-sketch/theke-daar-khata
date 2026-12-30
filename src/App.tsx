@@ -14,6 +14,7 @@ import { buildExcelBytes, parseExcelRestore } from './lib/excel';
 import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedBackup, loadPinLock, mergeRestoredSecrets, pinLockRemainingMs, registerPinFailure, safeLogoSrc, sanitizeStateForExport, savePinLock, verifyPin } from './lib/security';
 import { Icon, Logo, Avatar } from './icons';
 import { clearOutboxThrough, enqueueOutbox, makeBackupEnvelope, matchesSearch, verifyBackupData } from './lib/reliability';
+import { deviceUnlockSupport, registerDeviceUnlock, sealAuditEntry, verifyAuditChain, verifyDeviceUnlock, verifySbom, type DeviceUnlockSupport, type Sbom } from './lib/hifazat';
 
 type Tab = 'sites' | 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
 const CAT_UR: Record<string, string> = { Cement: 'سیمنٹ', Steel: 'سریا', Sand: 'ریت', Bricks: 'اینٹیں', Transport: 'ٹرانسپورٹ', 'Tea/Food': 'چائے/کھانا', Other: 'دیگر' };
@@ -190,6 +191,7 @@ export default function App() {
     if (needsEmailVerification(user)) { setSyncPhase('no-login'); return; } // tasdeeq se pehle sync nahi
     const cur = stateRef.current;
     if (!cur || syncingRef.current) return;
+    if (cur.settings.killSync) return; // rok switch: sync band, hisaab is device par
     if (!navigator.onLine) { setSyncPhase('waiting-net'); return; }
     syncingRef.current = true; setSyncPhase('syncing');
     try {
@@ -274,7 +276,7 @@ export default function App() {
     let unsub: (() => void) | undefined; let alive = true;
     watchCloudDoc(gmailUser.uid, cloud => {
       if (!alive || !cloud) return;
-      const cur = stateRef.current; if (!cur) return;
+      const cur = stateRef.current; if (!cur || cur.settings.killSync) return;
       if (cloud.updatedAt === (cur.updatedAt ?? '')) return; // apni push
       const meta = loadSyncMeta(gmailUser.uid);
       if (meta && cloud.updatedAt <= meta.lastSyncedAt) return; // purana
@@ -349,7 +351,9 @@ export default function App() {
     setState(prev => {
       if (!prev) return prev;
       const s = structuredClone(prev); fn(s); if (!['ui-pref','role-switch','sync'].includes(action ?? '')) s.pendingChanges++; s.updatedAt = new Date().toISOString();
-      if (action) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action, detail: detail ?? '', oldValue, newValue, actor: actorLabel(prev, role) });
+      if (action) s.audit.unshift(sealAuditEntry(
+        { id: uid(), at: new Date().toISOString(), action, detail: detail ?? '', oldValue, newValue, actor: actorLabel(prev, role) },
+        s.audit.find(a => a.hash)?.hash));
       // Offline outbox: change foran mehfooz queue mein (internet band
       // ho tab bhi), sync kamyab hone par queue saaf. State bhi foran
       // save — debounce par crash ho to aakhri change gum na ho.
@@ -383,6 +387,7 @@ export default function App() {
   }
   if (anyPin && !unlocked) {
     return <RolePinScreen L={L} appName={L.app} pins={state.settings.rolePins} legacyPin={state.settings.pinHash} appOwner={appOwnerOf(state)} gmailUser={gmailUser} gmailBusy={gmailBusy} onGmailLogin={() => void gmailLogin()} syncPhase={syncPhase}
+      deviceUnlock={state.settings.deviceUnlock ?? null}
       onPinUpgraded={(r, h) => setState(prev => {
         if (!prev) return prev;
         const next = structuredClone(prev);
@@ -792,14 +797,16 @@ function LoginScreen({ L, appOwner, gmailBusy, authChecked, hasData, onGmailLogi
   );
 }
 
-function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinUpgraded, gmailUser, gmailBusy, onGmailLogin, syncPhase }: {
+function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinUpgraded, gmailUser, gmailBusy, onGmailLogin, syncPhase, deviceUnlock }: {
   L: ReturnType<typeof t>; appName: string; pins: Record<Role, string>; legacyPin: string;
   appOwner: { name: string; email: string };
   gmailUser?: GmailUser | null; gmailBusy?: boolean; onGmailLogin?: () => void; syncPhase?: SyncPhase;
+  deviceUnlock?: { credentialId: string; role: Role; createdAt: string } | null;
   onUnlock: (r: Role) => void;
   onPinUpgraded: (r: Role, newHash: string) => void;
 }) {
   const [role, setRoleLocal] = useState<Role>('owner');
+  const [duErr, setDuErr] = useState('');
   const labels: Record<Role, string> = { owner: L.ownerRole, munshi: L.munshi, viewer: L.viewer };
   const pinFor = (r: Role) => pins[r] || (r === 'owner' ? legacyPin : '');
   return (
@@ -821,6 +828,16 @@ function RolePinScreen({ L, appName, pins, legacyPin, appOwner, onUnlock, onPinU
           <button key={r} className={'btn btn-sm' + (role === r ? ' btn-primary' : '')} onClick={() => setRoleLocal(r)}>{labels[r]}</button>
         ))}
       </div>
+      {deviceUnlock && (
+        <div style={{ textAlign: 'center', marginTop: 16 }}>
+          <button className="btn btn-accent" onClick={async () => {
+            setDuErr('');
+            if (await verifyDeviceUnlock(deviceUnlock)) { clearPinLock(); onUnlock(deviceUnlock.role); }
+            else setDuErr(L.deviceUnlockFail);
+          }}><Icon name="lock" />{L.deviceUnlock}</button>
+          {duErr && <p className="neg" role="alert" style={{ fontWeight: 700 }}>{duErr}</p>}
+        </div>
+      )}
       {pinFor(role)
         ? <PinScreen key={role} title={labels[role] + ' — ' + L.pinEnter} appName={appName} wrong={L.wrongPin} L={L}
             onPin={async pin => {
@@ -2709,7 +2726,7 @@ function SendQueue(c: Ctx) {
               </>}
               <button className="btn" onClick={() => { navigator.clipboard?.writeText(q.text); c.showToast('✓ ' + L.copy); }}>{L.copy}</button>
               {state.settings.whatsappMode === 'B' && (
-                <button className="btn btn-accent" disabled={apiBusy || !waNumber(q.phone)} onClick={async () => {
+                <button className="btn btn-accent" disabled={apiBusy || !waNumber(q.phone) || !!state.settings.killWhatsappAuto} onClick={async () => {
                   setApiBusy(true);
                   const res = await sendWhatsAppApi(state.settings.whatsappApiToken, state.settings.whatsappPhoneNumberId, q.phone, q.text);
                   setApiBusy(false);
@@ -3050,6 +3067,10 @@ function Report(c: Ctx) {
         {!state.messageLog.length && <p className="muted">{L.empty}</p>}
       </div>
       <div className="card"><h3>{L.audit}</h3>
+        {(() => { const chain = verifyAuditChain(state.audit); return (
+          <p className="small"><span className={'chip ' + (chain.ok ? 'chip-green' : 'chip-red')}>
+            {chain.ok ? L.auditChainOk : L.auditChainBad}</span>
+            {' '}<span className="muted num">{chain.sealed} · {chain.legacy} {L.auditLegacy}</span></p>); })()}
         {state.audit.slice(0, 40).map(a => <p key={a.id} className="small"><span className="muted num">{pkStamp(a.at)}</span>{a.actor && <> · <b className="num">{a.actor}</b></>} — {a.detail || a.action}
           {a.oldValue && <> · <span className="num">{a.oldValue} → {a.newValue}</span></>}</p>)}
       </div>
@@ -3206,6 +3227,83 @@ function GmailCard(c: Ctx) {
   );
 }
 
+/** Hifazat round 2 (v1.8.6): device unlock, rok switch, SBOM list,
+ *  audit record ki mohar check. Sab saaf label ke saath. */
+function HifazatCard(c: Ctx) {
+  const { state, L, update } = c;
+  const [support, setSupport] = useState<DeviceUnlockSupport | ''>('');
+  const [sbom, setSbom] = useState<Sbom | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => { void deviceUnlockSupport().then(setSupport); }, []);
+  const chain = verifyAuditChain(state.audit);
+  const du = state.settings.deviceUnlock;
+  const loadSbom = async (): Promise<Sbom> => {
+    if (sbom) return sbom;
+    const mod = await import('./lib/sbom.json');
+    const data = (mod.default ?? mod) as unknown as Sbom;
+    setSbom(data); return data;
+  };
+  return (
+    <div className="card mb"><h3><Icon name="lock" />{L.security}</h3>
+      <p className="small muted">{L.deviceUnlockHint}</p>
+      {du
+        ? <div className="row wrap">
+            <span className="chip chip-green">{L.deviceUnlockOn}</span>
+            <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() =>
+              update(s => { s.settings.deviceUnlock = null; }, 'device-unlock-remove', 'device unlock removed')}>{L.deviceUnlockRemove}</button>
+          </div>
+        : support === 'yes'
+          ? <button className="btn btn-accent" disabled={busy || c.role !== 'owner'} onClick={async () => {
+              setBusy(true);
+              try {
+                const reg = await registerDeviceUnlock(appOwnerOf(state).name, 'owner');
+                update(s => { s.settings.deviceUnlock = reg; }, 'device-unlock-set', 'device unlock set');
+                c.success('✓ ' + L.deviceUnlockOn);
+              } catch { c.showToast(L.deviceUnlockFail); }
+              setBusy(false);
+            }}><Icon name="lock" />{L.deviceUnlockSet}</button>
+          : support !== '' && <p className="small"><span className="chip chip-amber">{L.deviceUnlockNoSupport}</span></p>}
+      <h3 className="mt">{L.killSwitch}</h3>
+      <div className="row wrap">
+        <label className="row" style={{ minHeight: 48 }}>
+          <input type="checkbox" style={{ width: 26, height: 26 }} disabled={c.role !== 'owner'}
+            checked={!!state.settings.killSync}
+            onChange={e => update(s => { s.settings.killSync = e.target.checked; },
+              e.target.checked ? 'kill-sync-on' : 'kill-sync-off', L.killSync)} />
+          {L.killSync}{state.settings.killSync && <span className="chip chip-red">{L.killOn}</span>}</label>
+        <label className="row" style={{ minHeight: 48 }}>
+          <input type="checkbox" style={{ width: 26, height: 26 }} disabled={c.role !== 'owner'}
+            checked={!!state.settings.killWhatsappAuto}
+            onChange={e => update(s => { s.settings.killWhatsappAuto = e.target.checked; },
+              e.target.checked ? 'kill-whatsapp-on' : 'kill-whatsapp-off', L.killWhatsapp)} />
+          {L.killWhatsapp}{state.settings.killWhatsappAuto && <span className="chip chip-red">{L.killOn}</span>}</label>
+      </div>
+      <h3 className="mt">{L.audit}</h3>
+      <p className="small"><span className={'chip ' + (chain.ok ? 'chip-green' : 'chip-red')}>
+        {chain.ok ? L.auditChainOk : L.auditChainBad}</span>
+        {' '}<span className="muted num">{chain.sealed} · {chain.legacy} {L.auditLegacy}</span></p>
+      <h3 className="mt">{L.sbom}</h3>
+      <p className="small muted">{L.sbomHint}</p>
+      {sbom && <p className="small">
+        <span className={'chip ' + (verifySbom(sbom) ? 'chip-green' : 'chip-red')}>
+          {verifySbom(sbom) ? L.sbomVerifyOk : L.sbomVerifyBad}</span>
+        {' '}<span className="num">{sbom.components.length} · v{sbom.version} · {sbom.hash.slice(0, 16)}…</span></p>}
+      {sbom && <div className="small muted num" style={{ maxHeight: 160, overflowY: 'auto' }} dir="ltr">
+        {sbom.components.filter(x => ['react','react-dom','dexie','firebase','@capacitor/core','@capacitor/android'].includes(x.name))
+          .map(x => <div key={x.name}>{x.name}@{x.version} · {x.license}</div>)}
+      </div>}
+      <div className="row wrap mt">
+        <button className="btn" onClick={async () => { const s2 = await loadSbom(); c.showToast(verifySbom(s2) ? '✓ ' + L.sbomVerifyOk : '✗ ' + L.sbomVerifyBad); }}>
+          <Icon name="check" />{L.sbom}</button>
+        <button className="btn" onClick={async () => {
+          const s2 = await loadSbom();
+          download('theke-daar-khata-sbom.json', JSON.stringify(s2, null, 2), 'application/json');
+        }}><Icon name="download" />{L.sbomDownload}</button>
+      </div>
+    </div>
+  );
+}
+
 function Settings(c: Ctx) {
   const { state, L, update } = c;
   const [pin, setPin] = useState(''); const [tplKey, setTplKey] = useState<TemplateKey>('owner');
@@ -3326,6 +3424,7 @@ function Settings(c: Ctx) {
           {state.settings.pinHash && <button className="btn" onClick={() => update(s => { s.settings.pinHash = ''; }, 'pin-remove', 'PIN removed')}>{L.cancel} PIN</button>}
         </div>
       </div>
+      <HifazatCard {...c} />
       <div className="card mb"><h3><Icon name="user" />{L.role}: {c.role === 'owner' ? L.ownerRole : c.role === 'munshi' ? L.munshi : L.viewer}</h3>
         <p className="small muted">{L.ownerRole} · {L.munshi}: + {L.addPayment} / {L.attendance} · {L.viewer}: {L.ledger}</p>
         <div className="row wrap">

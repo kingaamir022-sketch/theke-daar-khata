@@ -121,6 +121,7 @@ export function sanitizeStateForExport(state: AppState): AppState {
   s.settings.rolePins = { owner: '', munshi: '', viewer: '' };
   s.settings.whatsappApiToken = '';
   s.settings.supabaseAnonKey = '';
+  s.settings.deviceUnlock = null; // is device ki credential bahar kabhi nahi
   return s;
 }
 
@@ -137,6 +138,7 @@ export function mergeRestoredSecrets(current: AppState, restored: AppState): App
   }
   if (!s.settings.whatsappApiToken) s.settings.whatsappApiToken = current.settings.whatsappApiToken;
   if (!s.settings.supabaseAnonKey) s.settings.supabaseAnonKey = current.settings.supabaseAnonKey;
+  s.settings.deviceUnlock = current.settings.deviceUnlock ?? null; // device wali hi rahe
   return s;
 }
 

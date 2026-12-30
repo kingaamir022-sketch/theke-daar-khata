@@ -80,7 +80,10 @@ export interface AppOwner { name: string; email: string }
 export const DEFAULT_APP_OWNER: AppOwner = { name: 'Muhammad Aamir', email: 'kingaamir022@gmail.com' };
 export interface AuditEntry { id: string; at: string; action: string; detail: string; oldValue?: string; newValue?: string;
   /** Kis ne kiya: "Owner (kingaamir022@gmail.com)" / "Munshi" / "Viewer". Purani entries mein nahi hota. */
-  actor?: string }
+  actor?: string;
+  /** Hash-chain (v1.8.6): prevHash purani entry ka hash, hash is entry ka
+   *  SHA-256 — chhup kar tabdeeli check par pakri jati hai. */
+  prevHash?: string; hash?: string }
 /** Owner approval (v1.8.0): munshi guzri tareekh mein ya pehle se lagi
  *  haazri badalna chahe to pehle owner accept kare, tab lage. Request
  *  state mein rehti hai is liye Gmail sync se owner ke mobile par
@@ -113,6 +116,12 @@ export interface AppState {
     largeText: boolean; highContrast: boolean;
     payRules: PayRules;
     rolePins: Record<Role, string>;
+    /** Device unlock (ungli/chehra/device PIN) — SIRF is device ki
+     *  credential, backup/sync mein kabhi nahi jati. */
+    deviceUnlock?: { credentialId: string; role: Role; createdAt: string } | null;
+    /** Rok switch (kill switch, owner): sync aur/ya WhatsApp auto-send
+     *  band. Label saaf, audit mein record hota hai. */
+    killSync?: boolean; killWhatsappAuto?: boolean;
     templates: Record<TemplateKey, Record<MsgLang, string>>;
   };
   owners: Owner[]; projects: Project[]; workers: Worker[]; rateHistory: RateHistory[];
