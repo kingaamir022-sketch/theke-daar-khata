@@ -122,6 +122,10 @@ export interface AppState {
     /** Rok switch (kill switch, owner): sync aur/ya WhatsApp auto-send
      *  band. Label saaf, audit mein record hota hai. */
     killSync?: boolean; killWhatsappAuto?: boolean;
+    /** Feature flags (v1.8.7): naya feature % ke hisaab se, kill
+     *  switch se foran band. Setting sync se doosri device par jati
+     *  hai; server nahi hai, yahi hadd hai. */
+    featureFlags?: Record<string, { percent?: number; killed?: boolean }>;
     templates: Record<TemplateKey, Record<MsgLang, string>>;
   };
   owners: Owner[]; projects: Project[]; workers: Worker[]; rateHistory: RateHistory[];

@@ -2,13 +2,19 @@ import React from 'react';
 import { createRoot } from 'react-dom/client';
 import App from './App';
 import './index.css';
+import { recordHealth } from './lib/rollout';
+import { APP_VERSION } from './lib/version';
 
 /** White screen kabhi na aaye: koi bhi render ghalti ho to Urdu
  *  paigham + dobara kholne ka button, hisaab (IndexedDB) mehfooz. */
 class ErrorBoundary extends React.Component<{ children: React.ReactNode }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
-  componentDidCatch() { /* ghalti pakri gayi, white screen nahi */ }
+  componentDidCatch() {
+    /* ghalti pakri gayi, white screen nahi. Sehat record mein sirf
+       code jata hai — ghalti ka text/naam/number kabhi nahi. */
+    recordHealth({ kind: 'error', ok: false, code: 'render-error', version: APP_VERSION });
+  }
   render() {
     if (!this.state.failed) return this.props.children;
     return (

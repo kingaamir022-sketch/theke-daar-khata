@@ -15,6 +15,7 @@ import { clearPinLock, decryptBackup, encryptBackup, hashPinSecure, isEncryptedB
 import { Icon, Logo, Avatar } from './icons';
 import { clearOutboxThrough, enqueueOutbox, makeBackupEnvelope, matchesSearch, verifyBackupData } from './lib/reliability';
 import { deviceUnlockSupport, registerDeviceUnlock, sealAuditEntry, verifyAuditChain, verifyDeviceUnlock, verifySbom, type DeviceUnlockSupport, type Sbom } from './lib/hifazat';
+import { FEATURE_FLAGS, ROLLOUT_STEPS, clearHealth, deviceBucketId, flagByKey, flagState, healthSummary, isFlagEnabled, readHealth, recordHealth } from './lib/rollout';
 
 type Tab = 'sites' | 'home' | 'attendance' | 'money' | 'people' | 'report' | 'settings' | 'send' | 'quotation';
 const CAT_UR: Record<string, string> = { Cement: 'سیمنٹ', Steel: 'سریا', Sand: 'ریت', Bricks: 'اینٹیں', Transport: 'ٹرانسپورٹ', 'Tea/Food': 'چائے/کھانا', Other: 'دیگر' };
@@ -119,9 +120,16 @@ export default function App() {
   const runUpdateCheck = () => {
     if (updateCheckingRef.current) return; // double check ek saath nahi
     updateCheckingRef.current = true;
+    const healthT0 = performance.now();
     checkForUpdate()
-      .then(info => { if (info.status !== 'unknown') applyUpdateInfo(info); })
-      .catch(() => { /* offline/rate-limit: khamoshi, purana banner mehfooz */ })
+      .then(info => {
+        if (info.status !== 'unknown') applyUpdateInfo(info);
+        recordHealth({ kind: 'update-check', ok: info.status !== 'unknown',
+          code: info.status, version: APP_VERSION, durationMs: performance.now() - healthT0 });
+      })
+      .catch(() => { /* offline/rate-limit: khamoshi, purana banner mehfooz */
+        recordHealth({ kind: 'update-check', ok: false, code: 'check-failed', version: APP_VERSION });
+      })
       .finally(() => { updateCheckingRef.current = false; });
   };
   useEffect(() => {
@@ -206,8 +214,10 @@ export default function App() {
         if (cloud) markSynced(user.uid, cloud.updatedAt);
         else { setGmailLastSync(meta?.lastSyncAt ?? ''); setSyncPhase('synced'); }
       }
+      recordHealth({ kind: 'sync', ok: true, code: decision, version: APP_VERSION });
     } catch {
       setSyncPhase(navigator.onLine ? 'error' : 'waiting-net');
+      recordHealth({ kind: 'sync', ok: false, code: navigator.onLine ? 'sync-error' : 'offline', version: APP_VERSION });
     } finally { syncingRef.current = false; }
   };
   const resolveConflict = async (useCloud: boolean) => {
@@ -311,7 +321,11 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => { loadState().then(s => { const st = s ?? demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); if (!s) saveState(st); }).catch(() => { const st = demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); }); }, []);
+  useEffect(() => { loadState().then(s => { const st = s ?? demoState(); setState(st); setSiteId(st.projects[0]?.id ?? ''); if (!s) saveState(st);
+    recordHealth({ kind: 'app-open', ok: true, code: 'opened', version: APP_VERSION, durationMs: performance.now() });
+  }).catch(() => { const st = demoState(); setState(st); setSiteId(st.projects[0]?.id ?? '');
+    recordHealth({ kind: 'app-open', ok: false, code: 'load-failed', version: APP_VERSION, durationMs: performance.now() });
+  }); }, []);
   useEffect(() => {
     const on = () => setOnline(true), off = () => setOnline(false);
     window.addEventListener('online', on); window.addEventListener('offline', off);
@@ -3246,7 +3260,9 @@ function HifazatCard(c: Ctx) {
   return (
     <div className="card mb"><h3><Icon name="lock" />{L.security}</h3>
       <p className="small muted">{L.deviceUnlockHint}</p>
-      {du
+      {!isFlagEnabled(flagByKey('device-unlock'), state.settings.featureFlags, deviceBucketId(), today())
+        ? <p className="small"><span className="chip chip-amber">{L.flagHereOff}</span></p>
+        : du
         ? <div className="row wrap">
             <span className="chip chip-green">{L.deviceUnlockOn}</span>
             <button className="btn btn-sm" disabled={c.role !== 'owner'} onClick={() =>
@@ -3278,6 +3294,37 @@ function HifazatCard(c: Ctx) {
               e.target.checked ? 'kill-whatsapp-on' : 'kill-whatsapp-off', L.killWhatsapp)} />
           {L.killWhatsapp}{state.settings.killWhatsappAuto && <span className="chip chip-red">{L.killOn}</span>}</label>
       </div>
+      <h3 className="mt">{L.flagsTitle}</h3>
+      <p className="small muted">{L.flagsHint}</p>
+      {FEATURE_FLAGS.map(def => {
+        const fs = flagState(def, state.settings.featureFlags?.[def.key], deviceBucketId(), today());
+        return (
+          <div key={def.key} className="mb">
+            <p className="small"><b>{state.settings.lang === 'ur' ? def.labelUr : def.labelEn}</b>{' '}
+              <span className={'chip ' + (fs.killed ? 'chip-red' : fs.enabledHere ? 'chip-green' : 'chip-amber')}>
+                {fs.killed ? L.flagKilled : fs.enabledHere ? L.flagHereOn : L.flagHereOff}</span></p>
+            <p className="small muted">{L.flagOwner}: {def.owner} · {L.flagExpires}: <span className="num">{def.expires}</span>
+              {fs.expired && <> · {L.flagExpired}</>}</p>
+            {!fs.expired && <div className="row wrap">
+              {ROLLOUT_STEPS.map(pct => (
+                <button key={pct} className={'btn btn-sm num' + (!fs.killed && fs.percent === pct ? ' btn-primary' : '')}
+                  disabled={c.role !== 'owner'}
+                  onClick={() => update(st => {
+                    st.settings.featureFlags = { ...(st.settings.featureFlags ?? {}),
+                      [def.key]: { percent: pct, killed: false } };
+                  }, 'feature-flag', `${def.key} ${pct}%`)}>{pct}%</button>
+              ))}
+              <button className={'btn btn-sm' + (fs.killed ? ' btn-accent' : ' btn-danger')}
+                disabled={c.role !== 'owner'}
+                onClick={() => update(st => {
+                  st.settings.featureFlags = { ...(st.settings.featureFlags ?? {}),
+                    [def.key]: { percent: fs.percent, killed: !fs.killed } };
+                }, fs.killed ? 'feature-flag-unkill' : 'feature-flag-kill', def.key)}>
+                {fs.killed ? L.flagUnkill : L.flagKill}</button>
+            </div>}
+          </div>
+        );
+      })}
       <h3 className="mt">{L.audit}</h3>
       <p className="small"><span className={'chip ' + (chain.ok ? 'chip-green' : 'chip-red')}>
         {chain.ok ? L.auditChainOk : L.auditChainBad}</span>
@@ -3300,6 +3347,28 @@ function HifazatCard(c: Ctx) {
           download('theke-daar-khata-sbom.json', JSON.stringify(s2, null, 2), 'application/json');
         }}><Icon name="download" />{L.sbomDownload}</button>
       </div>
+      <h3 className="mt">{L.healthTitle}</h3>
+      <p className="small muted">{L.healthHint}</p>
+      {isFlagEnabled(flagByKey('app-health'), state.settings.featureFlags, deviceBucketId(), today())
+        ? (() => {
+            const h = healthSummary(readHealth(), APP_VERSION);
+            const chip = h.status === 'green' ? 'chip-green' : h.status === 'amber' ? 'chip-amber'
+              : h.status === 'red' ? 'chip-red' : 'chip-amber';
+            const label = h.status === 'green' ? L.healthOk : h.status === 'amber' ? L.healthWarn
+              : h.status === 'red' ? L.healthBad : L.healthNone;
+            return (<div>
+              <p className="small"><span className={'chip ' + chip}>{label}</span>{' '}
+                <span className="num">v{APP_VERSION}</span></p>
+              <p className="small num">{L.healthOpens}: {h.opens} · {L.healthErrors}: {h.errors}
+                {h.openMedianMs !== null && <> · {L.healthOpenTime}: {(h.openMedianMs / 1000).toFixed(1)} {L.secShort}</>}</p>
+              <p className="small num">{L.healthUpdate}: ✓{h.updateOk} ✗{h.updateFail} · {L.healthSync}: ✓{h.syncOk} ✗{h.syncFail}</p>
+              <p className="small num">{L.healthBudget}: {Math.round(h.budgetLeftPct)}%</p>
+              <p className="small muted">{L.healthBudgetRule}</p>
+              <button className="btn btn-sm" disabled={c.role !== 'owner'}
+                onClick={() => { clearHealth(); c.showToast('✓ ' + L.healthClear); }}>{L.healthClear}</button>
+            </div>);
+          })()
+        : <p className="small"><span className="chip chip-amber">{L.flagHereOff}</span></p>}
     </div>
   );
 }

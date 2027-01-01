@@ -1,6 +1,7 @@
 import Dexie, { type Table } from 'dexie';
 import type { AppState } from './types';
 import { DEFAULT_APP_OWNER, pkToday, uid, today } from './types';
+import { cleanupFlagOverrides } from './rollout';
 import { DEFAULT_TEMPLATES, attendanceAmount, ensureSiteLinks, ensurePersonLinks, mergeAllDuplicateWorkers, voidDuplicateAttendance, dedupeById, voidExactDuplicateRecords, mergeDuplicateOwners, mergeDuplicateSites } from './logic';
 
 /** Offline-first local store: whole app state in IndexedDB (Dexie). No data loss on reload. */
@@ -112,6 +113,8 @@ export function normalizeState(raw: Partial<AppState>): AppState {
     if (!Array.isArray(s[k])) (s as unknown as Record<string, unknown>)[k] = [];
   }
   s.ownerReminderLast = raw.ownerReminderLast ?? {};
+  // v1.8.7 purane feature flags khud saaf (expired/gayab setting hata do).
+  s.settings.featureFlags = cleanupFlagOverrides(raw.settings?.featureFlags, pkToday());
   dedupeById(s); // sync se wohi record do dafa aaye to ek
   const dupOwners = mergeDuplicateOwners(s);
   if (dupOwners) s.audit.unshift({ id: uid(), at: new Date().toISOString(), action: 'duplicate-owner-merge', detail: `${dupOwners} duplicate malik asal malik mein merge` });

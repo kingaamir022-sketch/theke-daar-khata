@@ -1,7 +1,7 @@
 {
   "app": "Theke Daar Khata",
-  "version": "1.8.6",
-  "generatedAt": "2026-12-30T15:02:53.077Z",
+  "version": "1.8.7",
+  "generatedAt": "2027-01-01T14:31:29.730Z",
   "components": [
     {
       "name": "@babel/code-frame",
