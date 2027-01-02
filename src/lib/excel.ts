@@ -77,11 +77,11 @@ export function buildExcelSheets(state: AppState): ExcelSheet[] {
         return [w.name + (w.archived ? ' (removed)' : ''), w.type, w.phone ?? '', w.dailyRate, l.dihaadi, l.earned, l.paid, l.balance]; }),
       [],
       ['حاضری (Attendance) — sirf is makan ke member'],
-      ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'حاضری (Status)', 'بدلی بندہ (Substitute)', 'ریٹ (Rate Rs)', 'رقم (Amount Rs)', 'حالت (State)'],
+      ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'حاضری (Status)', 'چھٹی کی وجہ (Reason for leave)', 'بدلی بندہ (Substitute)', 'ریٹ (Rate Rs)', 'رقم (Amount Rs)', 'حالت (State)'],
       ...state.attendance.filter(a => a.projectId === pr.id && memberIds.has(a.workerId))
         .sort((a, b) => a.date.localeCompare(b.date)).map(a => [
           a.date, weekdayName(a.date, lang), workerName(a.workerId), a.status,
-          a.substituteName ?? '', a.rateUsed, a.voided ? 0 : a.amount, a.voided ? 'VOID' : '']),
+          a.absentReason ?? '', a.substituteName ?? '', a.rateUsed, a.voided ? 0 : a.amount, a.voided ? 'VOID' : '']),
       [],
       ['ممبران کو ادائیگی (Payments to members)'],
       ['تاریخ (Date)', 'دن (Weekday)', 'نام (Name)', 'قسم (Kind)', 'طریقہ (Method)', 'رقم (Amount Rs)', 'نوٹ (Note)', 'حالت (State)'],

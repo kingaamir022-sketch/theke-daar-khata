@@ -183,6 +183,12 @@ const ur = {
   healthWarn: 'غلطیاں بڑھ رہی ہیں — نظر رکھیں',
   healthBad: 'غلطی کی حد ختم — پہلے مسئلہ ٹھیک کریں',
   secShort: 'سیکنڈ',
+  haazirList: 'حاضر — اس دن حاضری لگی ہوئی', gairHaazirList: 'غیر حاضر / چھٹی — الگ فہرست',
+  notMarkedYet: 'ابھی حاضری نہیں لگی', chutiWajah: 'چھٹی کی وجہ (لازمی)',
+  chutiWajahHint: 'آج چھٹی کیوں کی؟ وجہ لکھیں — مثلاً بیمار، گھر کا کام، بارش',
+  chutiWajahLazmi: 'پہلے چھٹی کی وجہ لکھیں، پھر غیر حاضر محفوظ ہوگا',
+  saveGairHaazir: 'غیر حاضر محفوظ کریں', wajah: 'وجہ', notApplying: 'اس دن نہیں لگانی',
+  noReasonDay: 'وجہ نہیں — چھوڑ دیا',
 };
 const en: typeof ur = {
   app: 'Theke Daar Khata', today: 'Today', attendance: 'Attendance', money: 'Money', people: 'People', report: 'Report', settings: 'Settings',
@@ -368,5 +374,11 @@ const en: typeof ur = {
   healthWarn: 'Errors are rising — keep an eye on it',
   healthBad: 'Error limit used up — fix the problem first',
   secShort: 'sec',
+  haazirList: 'Present — attendance marked this day', gairHaazirList: 'Absent / Leave — separate list',
+  notMarkedYet: 'Attendance not marked yet', chutiWajah: 'Reason for leave (required)',
+  chutiWajahHint: 'Why absent today? Write the reason — e.g. sick, home work, rain',
+  chutiWajahLazmi: 'Write the reason for leave first, then absent will save',
+  saveGairHaazir: 'Save absent', wajah: 'Reason', notApplying: 'Not marking this day',
+  noReasonDay: 'No reason — skipped',
 };
 export const t = (lang: Lang) => (lang === 'ur' ? ur : en);

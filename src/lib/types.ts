@@ -40,6 +40,9 @@ export interface Attendance {
    *  The dihaadi, rate and balance ALWAYS stay in this person's khata; the
    *  substitute gets no account of his own. Never sent in WhatsApp messages. */
   substituteName?: string;
+  /** Gair haazir/chuti ki wajah (v1.8.8, user order): nayi absent/leave par lazmi.
+   *  Purani absent entries baghair wajah ke waisi hi rehti hain. */
+  absentReason?: string;
   /** Voided (removed by mistake-correction) — record stays visible, excluded from all totals. Never hard-deleted. */
   voided?: boolean;
 }
@@ -92,7 +95,7 @@ export interface ApprovalItem {
   workerId: string; workerName: string; projectId: string; date: string;
   oldStatus?: AttStatus; oldAmount?: number;
   newStatus?: AttStatus; fraction?: number; overtimeHours?: number;
-  note?: string; substituteName?: string; voidIt?: boolean;
+  note?: string; substituteName?: string; absentReason?: string; voidIt?: boolean;
 }
 export interface ApprovalRequest {
   id: string; kind: 'attendance'; items: ApprovalItem[];

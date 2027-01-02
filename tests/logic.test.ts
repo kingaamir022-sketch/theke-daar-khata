@@ -504,7 +504,7 @@ describe('Backfill attendance — Pichli Haazri ek click mein', () => {
       ['2026-12-09', 'absent', 0], ['2026-12-10', 'overtime', 2063],
     ];
     for (const [date, status, amount] of src)
-      s.attendance.push({ id: 'src-' + date, workerId: 'mistri', projectId: 'p1', date, status, overtimeHours: status === 'overtime' ? 2 : undefined, rateUsed: 1500, amount });
+      s.attendance.push({ id: 'src-' + date, workerId: 'mistri', projectId: 'p1', date, status, overtimeHours: status === 'overtime' ? 2 : undefined, rateUsed: 1500, amount, absentReason: status === 'absent' ? 'Bimar' : undefined });
     const plan = planBackfill(s, { workerId: 'late', from: '2026-12-07', to: '2026-12-11', mode: 'copy', sourceWorkerId: 'mistri' });
     expect(plan.createCount).toBe(4);
     expect(plan.noSourceCount).toBe(1); // 11 Dec: source has no record
@@ -696,7 +696,7 @@ describe('Sab ki Haazri — dashboard one-click batch', () => {
   it('Absent alag se: raqam 0 lekin record lagta hai', () => {
     const s = demoState();
     const ali = s.workers.find(w => w.name.includes('Ali'))!;
-    const rows = defaultBatchRows(s, DATE).map(r => r.workerId === ali.id ? { ...r, status: 'absent' as const } : r);
+    const rows = defaultBatchRows(s, DATE).map(r => r.workerId === ali.id ? { ...r, status: 'absent' as const, absentReason: 'Bimar' } : r);
     applyBatchAttendance(s, DATE, rows);
     const rec = s.attendance.find(a => a.workerId === ali.id && a.date === DATE)!;
     expect(rec.status).toBe('absent'); expect(rec.amount).toBe(0);

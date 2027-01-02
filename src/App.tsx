@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import type { AppState, Attendance, AttStatus, MsgLang, QuotationItem, Role, TemplateKey, Worker, WorkerType } from './lib/types';
 import { EXPENSE_CATEGORIES } from './lib/types';
 import { pkDateOf, pkStamp, PK_TZ, uid, today } from './lib/types';
-import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, findLikelyDuplicate, existingWorkersForSite, addWorkerToSite, otherSiteNames, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
+import { activeOwners, activeWorkers, actorLabel, ageingReport, appOwnerOf, applyAppOwnerChange, canChangeAppOwner, isValidEmail, ownerSignatureLine, signatureName, applyAttendanceEdit, applyBackfillPlan, applyBatchAttendance, attendanceAmount, attendanceDayTotal, budgetVsActual, buildLedgerRows, buildMessage, buildPayRun, defaultBatchRows, escHtml, fmtDateWeek, fmtDihaadi, fmtRs, isPayRunLocked, laborTotals, musterCode, musterRoll, otHourRate, planBackfill, planBatchAttendance, projectTotals, queueProgress, siteSummary, resolveSiteId, siteWorkers, isMalikWorker, malikNameMatch, needsOwnerApproval, needsAbsentReason, isPresentStatus, isGairHaazirStatus, dayAttendanceGroups, pendingApprovals, addApprovalRequest, decideApproval, moveWorkerToSite, findDuplicateWorker, findLikelyDuplicate, existingWorkersForSite, addWorkerToSite, otherSiteNames, duplicateWorkerGroups, mergeAllDuplicateWorkers, sharedExpensesOf, sharedExpenseTotal, rateForDate, removedItems, resolveAttendanceRate, retentionFor, stockSummary, sum, toCsv, undoBatchAttendance, voidAttendanceBatch, waLink, waNumber, weekdayName, weekRange, workerLedger, type BackfillMode, type BatchAttRow, type BatchAttStatus } from './lib/logic';
 import { demoState, emptyState, listAutoBackups, loadAutoBackup, loadState, loadUidBackup, normalizeState, saveState, saveUidBackup } from './lib/store';
 import { buildCloudDoc, decideSync, deviceLabel, fetchCloudDoc, hasRealData, loadSyncMeta, parseCloudDoc, pushCloudDoc, saveSyncMeta, signInWithGmail, signOutGmail, watchGmailUser, watchCloudDoc, needsHostingLink, ONLINE_APP_URL, signUpWithEmail, signInWithEmail, resendVerification, refreshVerification, sendPasswordReset, passwordStrength, needsEmailVerification, type CloudDoc, type GmailUser, type SyncPhase } from './lib/gmailSync';
 import { sendWhatsAppApi, supabaseSync, syncStatus } from './lib/sync';
@@ -920,7 +920,7 @@ function ApprovalsCard(c: Ctx) {
             <p key={i} className="small">
               <b>{it.workerName}</b> · {state.projects.find(p => p.id === it.projectId)?.name ?? ''} · <span className="num">{it.date} · {weekdayName(it.date, state.settings.lang)}</span>
               {' '}· {L.approvalOldNew}: <b>{statusLabel(it.oldStatus)}{it.oldAmount !== undefined ? ` (${fmtRs(it.oldAmount)})` : ''} → {it.voidIt ? L.voidIt : statusLabel(it.newStatus)}</b>
-              {it.substituteName ? ` · ${L.badli}: ${it.substituteName}` : ''}
+              {it.substituteName ? ` · ${L.badli}: ${it.substituteName}` : ''}{it.absentReason ? ` · ${L.wajah}: ${it.absentReason}` : ''}
             </p>
           ))}
           {c.role === 'owner' ? (
@@ -1229,6 +1229,11 @@ function Home(c: Ctx) {
       {showSabHaazri && <SabHaazriPanel key={c.siteId} c={c} onDone={() => setShowSabHaazri(false)} />}
       <ApprovalsCard {...c} />
       <LaborTotalsCard {...c} />
+      {site && (() => { const abs = state.attendance.filter(a => a.projectId === site.id && !a.voided && a.date === td && isGairHaazirStatus(a.status) && siteWorkers(state, site.id).some(w => w.id === a.workerId)).sort((a, b) => a.date.localeCompare(b.date));
+        return <div className="card mb"><h3>✕ {L.gairHaazirList} — {td} <span className="chip chip-red">{abs.length}</span></h3>
+          {abs.map(a => <p key={a.id} className="small"><span className="num">{a.date} · {weekdayName(a.date, state.settings.lang)}</span> · <b>{state.workers.find(w => w.id === a.workerId)?.name}</b> · {L[a.status]}{a.absentReason ? <> — {L.wajah}: <b>{a.absentReason}</b></> : ''}</p>)}
+          {!abs.length && <p className="muted">{L.empty}</p>}
+        </div>; })()}
       {site && <div className="card mb"><MalikPaisayPanel c={c} project={site} /><MushtarkaPanel c={c} project={site} /></div>}
       {reminders.installments.length > 0 && (
         <div className="card mb" style={{ borderColor: 'var(--danger)' }}><h3><Icon name="bell" />{L.reminders}</h3>
@@ -1272,13 +1277,14 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
     setRows(rs => rs.map(r => r.workerId === workerId ? { ...r, ...patch } : r));
   const statusLabel = (st: AttStatus) => L[st as keyof typeof L] as string ?? st;
   const apply = () => {
+    if (plan.missingReasonNames.length) { c.showToast(L.chutiWajahLazmi + ' — ' + plan.missingReasonNames.join(', ')); return; }
     if (plan.lockedNames.length) { c.showToast(L.lockedBatch + ': ' + plan.lockedNames.join(', ')); return; }
     if (needsOwnerApproval({ role: c.role, date, todayStr: today() })) {
       sendApproval(c, plan.rows.filter(r => r.marked).map(r => {
         const ex = state.attendance.find(a => a.workerId === r.workerId && a.date === date && !a.voided);
         const w = state.workers.find(x => x.id === r.workerId)!;
         return { workerId: r.workerId, workerName: r.name, projectId: w.projectId, date,
-          oldStatus: ex?.status, oldAmount: ex?.amount, newStatus: r.status, substituteName: r.substituteName };
+          oldStatus: ex?.status, oldAmount: ex?.amount, newStatus: r.status, substituteName: r.substituteName, absentReason: r.absentReason };
       }));
       onDone(); return;
     }
@@ -1300,7 +1306,7 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
             className={'sab-check' + (r.marked ? ' on' : '')} disabled={c.role === 'viewer'}
             onClick={() => setRow(r.workerId, { marked: !r.marked })}>{r.marked ? '✓' : ''}</button>
           <div className="grow sab-who">
-            <b className="person-name" title={r.name}>{r.name}</b>
+            <b className="person-name" title={r.name}>{r.name}</b> <span className="chip">{L[r.type]}</span>
             <div className="small muted num">{L.dailyRate} {fmtRs(r.rate)}
               {r.existingStatus && <> · <span className="chip chip-blue">{L.alreadyMarked}: {statusLabel(r.existingStatus)}</span></>}
               {r.substituteName && <> · <span className="chip chip-amber">{L.badli}: {r.substituteName}</span></>}
@@ -1315,6 +1321,15 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
             ))}
           </div>
           <b className="num sab-amt">{r.marked ? fmtRs(r.amount) : '—'}</b>
+          {r.marked && needsAbsentReason(r.status) && (
+            <div className="grow" style={{ flexBasis: '100%' }}>
+              <label className="small"><b>{L.chutiWajah}</b></label>
+              <input className="input" placeholder={L.chutiWajahHint} value={r.absentReason ?? ''}
+                disabled={c.role === 'viewer'}
+                onChange={e => setRow(r.workerId, { absentReason: e.target.value })} />
+              {r.missingReason && <p className="small" style={{ color: '#DC2626' }}>{L.chutiWajahLazmi}</p>}
+            </div>
+          )}
         </div>
       ))}
     </div>
@@ -1333,9 +1348,11 @@ function SabHaazriPanel({ c, onDone }: { c: Ctx; onDone: () => void }) {
         <button className="btn btn-sm" disabled={c.role === 'viewer'} onClick={() => setRows(rs => rs.map(r => ({ ...r, marked: true })))}>✓ {L.markAll}</button>
         <button className="btn btn-sm" disabled={c.role === 'viewer'} onClick={() => setRows(rs => rs.map(r => ({ ...r, marked: false })))}>✕ {L.unmarkAll}</button>
       </div>
-      {group(L.mistri, plan.rows.filter(r => r.type === 'mistri'))}
-      {group(L.mazdoorHelper, plan.rows.filter(r => r.type !== 'mistri'))}
+      {group('✓ ' + L.haazirList, plan.rows.filter(r => r.marked && isPresentStatus(r.status)))}
+      {group('✕ ' + L.gairHaazirList, plan.rows.filter(r => r.marked && isGairHaazirStatus(r.status)))}
+      {group(L.notApplying, plan.rows.filter(r => !r.marked))}
       {!plan.rows.length && <p className="muted">{L.empty} — {L.addWorker} ({L.people})</p>}
+      {plan.missingReasonNames.length > 0 && <p className="mt"><span className="chip chip-red">{L.chutiWajahLazmi} — {plan.missingReasonNames.join(', ')}</span></p>}
       {plan.lockedNames.length > 0 && <p className="mt"><span className="chip chip-red">{L.lockedBatch}: {plan.lockedNames.join(', ')}</span></p>}
       <div className="day-total sab-total">
         <Icon name="wallet" size={24} />
@@ -1364,6 +1381,7 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
   const [otRate, setOtRate] = useState(String(rec.overtimeHourRate ?? Math.round(rec.rateUsed / 8)));
   const [note, setNote] = useState(rec.note ?? '');
   const [badli, setBadli] = useState(rec.substituteName ?? '');
+  const [absentReason, setAbsentReason] = useState(rec.absentReason ?? '');
   const locked = isLocked(c.state, rec.workerId, rec.date);
   const edited = applyAttendanceEdit(rec, {
     status,
@@ -1372,6 +1390,7 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
     overtimeHourRate: Number(otRate) || undefined,
     note,
     substituteName: worker.type === 'mistri' ? undefined : badli,
+    absentReason,
     otMultiplier: c.state.settings.payRules.otMultiplier,
     leavePaid: c.state.settings.payRules.leavePaid,
     holidayPaid: c.state.settings.payRules.holidayPaid,
@@ -1380,6 +1399,7 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
   const oldLabel = `${L[rec.status]} ${fmtRs(rec.amount)}`;
   const newLabel = `${L[status]} ${fmtRs(edited.amount)}`;
   const badFraction = status === 'fraction' && !fraction;
+  const missingReason = needsAbsentReason(status) && !absentReason.trim() && rec.status !== status;
   return (
     <div className="card mt" style={{ border: '2px solid #F59E0B' }}>
       <h3><Icon name="edit" />{L.editPanel} — {worker.name} · <span className="num">{rec.date}</span></h3>
@@ -1408,6 +1428,13 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
         </>}
         <input className="input grow" placeholder={L.note} value={note} onChange={e => setNote(e.target.value)} />
       </div>
+      {needsAbsentReason(status) && (
+        <div className="mt">
+          <label className="small"><b>{L.chutiWajah}</b></label>
+          <input className="input" placeholder={L.chutiWajahHint} value={absentReason} onChange={e => setAbsentReason(e.target.value)} />
+          {missingReason && <p className="small" style={{ color: '#DC2626' }}>{L.chutiWajahLazmi}</p>}
+        </div>
+      )}
       {worker.type !== 'mistri' && (
         <div className="badli-row mt">
           <label className="small"><b>{L.badliBanda}</b></label>
@@ -1416,12 +1443,12 @@ function AttendanceEditPanel({ c, rec, worker, onDone }: { c: Ctx; rec: Attendan
         </div>
       )}
       <div className="row wrap mt">
-        <button className="btn btn-primary" disabled={badFraction || c.role === 'viewer' || locked} onClick={() => {
+        <button className="btn btn-primary" disabled={badFraction || missingReason || c.role === 'viewer' || locked} onClick={() => {
           if (needsOwnerApproval({ role: c.role, date: rec.date, todayStr: today(), existing: rec, newStatus: edited.status })) {
             sendApproval(c, [{ workerId: worker.id, workerName: worker.name, projectId: worker.projectId, date: rec.date,
               oldStatus: rec.status, oldAmount: rec.amount, newStatus: edited.status,
               fraction: edited.fraction, overtimeHours: edited.overtimeHours, note: edited.note,
-              substituteName: edited.substituteName }]);
+              substituteName: edited.substituteName, absentReason: edited.absentReason }]);
             onDone(); return;
           }
           const old = structuredClone(rec);
@@ -1521,6 +1548,7 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
   const [to, setTo] = useState(today());
   const [status, setStatus] = useState<AttStatus>('full');
   const [skipSundays, setSkipSundays] = useState(true);
+  const [absentReason, setAbsentReason] = useState('');
   const target = daily.find(w => w.id === workerId);
   // Source list: same group first (mistri copies mistri, mazdoor copies mazdoor).
   const sourceGroups = target?.type === 'mistri'
@@ -1529,7 +1557,7 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
   const effectiveSource = sourceId && sourceId !== workerId ? sourceId
     : sourceGroups.flatMap(g => g.list).find(w => w.id !== workerId)?.id ?? '';
   const plan = workerId && (mode === 'range' || effectiveSource)
-    ? planBackfill(state, { workerId, from, to, mode, status, skipSundays, sourceWorkerId: effectiveSource || undefined })
+    ? planBackfill(state, { workerId, from, to, mode, status, skipSundays, sourceWorkerId: effectiveSource || undefined, absentReason })
     : null;
   const personBtn = (w: Worker, selected: boolean, onPick: () => void) => (
     <button key={w.id} className={'btn btn-sm' + (selected ? ' btn-primary' : '')} onClick={onPick}>
@@ -1541,14 +1569,14 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
     if (c.role !== 'owner') {
       sendApproval(c, plan.days.filter(d => d.action === 'create').map(d => ({
         workerId: target.id, workerName: target.name, projectId: target.projectId, date: d.date,
-        newStatus: d.status, fraction: d.fraction, overtimeHours: d.overtimeHours,
+        newStatus: d.status, fraction: d.fraction, overtimeHours: d.overtimeHours, absentReason: d.absentReason,
       })));
       onDone(); return;
     }
     const ids: string[] = [];
     update(s => {
       // Re-plan against current state so a stale preview can never overwrite a record.
-      const fresh = planBackfill(s, { workerId, from, to, mode, status, skipSundays, sourceWorkerId: effectiveSource || undefined });
+      const fresh = planBackfill(s, { workerId, from, to, mode, status, skipSundays, sourceWorkerId: effectiveSource || undefined, absentReason });
       ids.push(...applyBackfillPlan(s, fresh));
     }, 'attendance-backfill', `${target.name} — ${from} → ${to} — ${plan.createCount} din — ${fmtRs(plan.totalAmount)}${mode === 'copy' ? ` — copy: ${daily.find(w => w.id === effectiveSource)?.name ?? ''}` : ` — ${status}`}`);
     c.showToast(`✓ ${L.backfillDone}: ${plan.createCount} · ${fmtRs(plan.totalAmount)}`,
@@ -1578,6 +1606,12 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
           </div>
         ))}
       </>}
+      {mode === 'copy' && (
+        <div className="mt">
+          <label className="small"><b>{L.chutiWajah}</b> <span className="muted">({L.absent} / {L.leave})</span></label>
+          <input className="input" placeholder={L.chutiWajahHint} value={absentReason} onChange={e => setAbsentReason(e.target.value)} />
+        </div>
+      )}
       <div className="grid2 mt">
         <div><label className="f">{L.dateFrom}</label><input className="input num" type="date" value={from} onChange={e => setFrom(e.target.value)} /></div>
         <div><label className="f">{L.dateTo}</label><input className="input num" type="date" value={to} onChange={e => setTo(e.target.value)} /></div>
@@ -1593,6 +1627,13 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
             <button key={st} className={'att-btn' + (status === st ? ' sel-' + st : '')} onClick={() => setStatus(st)}>{label}</button>
           ))}
         </div>
+        {needsAbsentReason(status) && (
+          <div className="mt">
+            <label className="small"><b>{L.chutiWajah}</b></label>
+            <input className="input" placeholder={L.chutiWajahHint} value={absentReason} onChange={e => setAbsentReason(e.target.value)} />
+            {!absentReason.trim() && <p className="small" style={{ color: '#DC2626' }}>{L.chutiWajahLazmi}</p>}
+          </div>
+        )}
         <label className="row mt" style={{ cursor: 'pointer' }}>
           <input type="checkbox" checked={skipSundays} onChange={e => setSkipSundays(e.target.checked)} style={{ width: 22, height: 22 }} />
           <span>{L.skipSunday}</span>
@@ -1606,7 +1647,8 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
             {plan.existingCount > 0 && <span className="chip chip-amber">{L.alreadyThere}: {plan.existingCount}</span>}{' '}
             {plan.lockedCount > 0 && <span className="chip chip-red">{L.lockedSkip}: {plan.lockedCount}</span>}{' '}
             {plan.skippedSundayCount > 0 && <span className="chip chip-blue">{L.skipSunday}: {plan.skippedSundayCount}</span>}{' '}
-            {plan.noSourceCount > 0 && <span className="chip">{L.noSourceDay}: {plan.noSourceCount}</span>}
+            {plan.noSourceCount > 0 && <span className="chip">{L.noSourceDay}: {plan.noSourceCount}</span>}{' '}
+            {plan.noReasonCount > 0 && <span className="chip chip-red">{L.noReasonDay}: {plan.noReasonCount} — {L.chutiWajahLazmi}</span>}
           </p>
           <div style={{ maxHeight: 280, overflowY: 'auto' }}>
             {plan.days.map(d => (
@@ -1616,7 +1658,7 @@ function BackfillPanel({ c, initialWorkerId, onDone }: { c: Ctx; initialWorkerId
                 {d.action === 'create'
                   ? <b className="num">{fmtRs(d.amount)}</b>
                   : <span className={'chip ' + (d.action === 'existing' ? 'chip-amber' : d.action === 'locked' ? 'chip-red' : 'chip-blue')}>
-                      {d.action === 'existing' ? L.alreadyThere : d.action === 'locked' ? L.lockedSkip : d.action === 'skipped-sunday' ? L.skipSunday : L.noSourceDay}
+                      {d.action === 'existing' ? L.alreadyThere : d.action === 'locked' ? L.lockedSkip : d.action === 'skipped-sunday' ? L.skipSunday : d.action === 'no-reason' ? L.noReasonDay : L.noSourceDay}
                     </span>}
               </div>
             ))}
@@ -1640,21 +1682,34 @@ function AttendanceView(c: Ctx) {
   const [editId, setEditId] = useState<string | null>(null);
   const [showRemoved, setShowRemoved] = useState(false);
   const [showBackfill, setShowBackfill] = useState(false);
+  const [reasonDraft, setReasonDraft] = useState<Record<string, string>>({});
+  const [pendingAbsent, setPendingAbsent] = useState<Record<string, AttStatus>>({});
   const removedCount = removedItems(state, site?.id).length;
   const workers = (site ? siteWorkers(state, site.id) : []).filter(w => w.kind === 'daily' && w.type !== 'supplier');
   const dayTotal = attendanceDayTotal(state, date, site?.id);
   const shift = (days: number) => { const d = new Date(date + 'T00:00:00Z'); d.setUTCDate(d.getUTCDate() + days); setDate(d.toISOString().slice(0, 10)); };
 
-  const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string; substituteName?: string } = {}) => {
+  const setStatus = (workerId: string, status: AttStatus, extra: { fraction?: number; overtimeHours?: number; note?: string; substituteName?: string; absentReason?: string } = {}) => {
     const w = state.workers.find(x => x.id === workerId)!;
     if (isLocked(state, workerId, date)) { c.showToast( L.lockedPeriod); return; }
     const existingNow = state.attendance.find(a => a.workerId === workerId && a.date === date);
+    // Nayi gair haazir/chuti: wajah lazmi — baghair wajah save nahi hoga.
+    // Purani absent (usi status) baghair wajah ke waisi hi rehti hai.
+    if (needsAbsentReason(status) && existingNow?.status !== status) {
+      const reason = (extra.absentReason ?? reasonDraft[workerId] ?? '').trim();
+      if (!reason) {
+        setPendingAbsent(m => ({ ...m, [workerId]: status }));
+        c.showToast(L.chutiWajahLazmi);
+        return;
+      }
+      extra = { ...extra, absentReason: reason };
+    }
     if (needsOwnerApproval({ role: c.role, date, todayStr: today(), existing: existingNow, newStatus: status })) {
       sendApproval(c, [{ workerId, workerName: w.name, projectId: w.projectId, date,
         oldStatus: existingNow && !existingNow.voided ? existingNow.status : undefined,
         oldAmount: existingNow && !existingNow.voided ? existingNow.amount : undefined,
         newStatus: status, fraction: extra.fraction, overtimeHours: extra.overtimeHours,
-        note: extra.note, substituteName: extra.substituteName }]);
+        note: extra.note, substituteName: extra.substituteName, absentReason: extra.absentReason }]);
       return;
     }
     update(s => {
@@ -1668,7 +1723,7 @@ function AttendanceView(c: Ctx) {
       const sub = w.type === 'mistri' ? undefined
         : extra.substituteName !== undefined ? (extra.substituteName.trim() || undefined)
         : existing?.substituteName;
-      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note, substituteName: sub, voided: false };
+      const rec = { id: existing?.id ?? uid(), workerId, projectId: w.projectId, date, status, fraction: extra.fraction ?? existing?.fraction, overtimeHours: extra.overtimeHours ?? existing?.overtimeHours, overtimeHourRate: otRate, rateUsed: rate, amount, note: extra.note ?? existing?.note, substituteName: sub, absentReason: needsAbsentReason(status) ? (extra.absentReason ?? existing?.absentReason) : undefined, voided: false };
       if (existing) Object.assign(existing, rec); else s.attendance.push(rec);
     }, 'attendance', `${w.name} — ${date} — ${status}${extra.substituteName?.trim() ? ` — Badli: ${extra.substituteName.trim()}` : ''}`);
   };
@@ -1692,8 +1747,12 @@ function AttendanceView(c: Ctx) {
   const copyYesterday = () => {
     const y = new Date(date + 'T00:00:00Z'); y.setUTCDate(y.getUTCDate() - 1); const yd = y.toISOString().slice(0, 10);
     let n = 0;
-    workers.forEach(w => { const prev = state.attendance.find(a => a.workerId === w.id && a.date === yd && !a.voided); if (prev) { setStatus(w.id, prev.status, { fraction: prev.fraction, overtimeHours: prev.overtimeHours }); n++; } });
-    c.showToast(n ? `✓ ${n}` : L.empty);
+    let skipped = 0;
+    workers.forEach(w => { const prev = state.attendance.find(a => a.workerId === w.id && a.date === yd && !a.voided);
+      if (!prev) return;
+      if (needsAbsentReason(prev.status) && !prev.absentReason) { skipped++; setPendingAbsent(m => ({ ...m, [w.id]: prev.status })); return; }
+      setStatus(w.id, prev.status, { fraction: prev.fraction, overtimeHours: prev.overtimeHours, absentReason: prev.absentReason }); n++; });
+    c.showToast(skipped ? `${L.chutiWajahLazmi} — ${skipped}` : n ? `✓ ${n}` : L.empty);
   };
   const btns: { st: AttStatus; label: string }[] = [
     { st: 'full', label: L.full }, { st: 'half', label: '½ ' + L.half },
@@ -1723,12 +1782,14 @@ function AttendanceView(c: Ctx) {
       <p className="small muted">{L.attendance}: {L.full} = {L.dailyRate} · {L.half} = {L.dailyRate} ÷ 2</p>
       {showBackfill ? <BackfillPanel c={c} onDone={() => setShowBackfill(false)} />
         : showRemoved ? <RemovedView {...c} /> : <>
-      {workers.map(w => {
+      {(() => {
+        const groups = site ? dayAttendanceGroups(state, date, site.id) : { present: [], absent: [], unmarked: [] };
+        const renderWorker = (w: Worker) => {
         const rec = state.attendance.find(a => a.workerId === w.id && a.date === date);
-        const activeRec = rec && !rec.voided ? rec : undefined; // voided = removed: Rs 0, NOT default Full Day
-        const status: AttStatus | undefined = activeRec?.status ?? (rec?.voided ? undefined : 'full'); // no record = default Full Day
+        const activeRec = rec && !rec.voided ? rec : undefined;
+        const status: AttStatus | undefined = activeRec?.status; // sirf lagi hui haazri haazir list mein
         const rate = activeRec?.rateUsed ?? rateForDate(state.rateHistory, w.id, date, w.dailyRate);
-        const amount = activeRec?.amount ?? (rec?.voided ? 0 : attendanceAmount('full', rate));
+        const amount = activeRec?.amount ?? 0;
         const led = workerLedger(state, w.id);
         const locked = isLocked(state, w.id, date);
         return (
@@ -1743,6 +1804,29 @@ function AttendanceView(c: Ctx) {
             <div className="att-meta num"><span>{L.dailyRate} <b>{fmtRs(rate)}</b></span><span>{L.kulDihaadiyan} <b>{fmtDihaadi(led.dihaadi)}</b></span><span>{L.earned} <b>{fmtRs(led.earned)}</b></span><span>{L.paid} <b>{fmtRs(led.paid)}</b></span><span>{L.balance} <b className={led.balance < 0 ? 'neg' : 'pos'}>{fmtRs(led.balance)}</b></span></div>
             {w.type !== 'mistri' && activeRec?.substituteName && (
               <div className="mt"><span className="chip chip-amber">{L.aajGaya}: {activeRec.substituteName} ({L.asalBanda}: {w.name})</span></div>
+            )}
+            {activeRec?.absentReason && (
+              <div className="mt"><span className="chip chip-red">{L.wajah}: {activeRec.absentReason}</span></div>
+            )}
+            {(pendingAbsent[w.id] || (activeRec && needsAbsentReason(activeRec.status))) && (
+              <div className="mt">
+                <label className="small"><b>{L.chutiWajah}</b></label>
+                <div className="row wrap">
+                  <input className="input grow" placeholder={L.chutiWajahHint}
+                    value={reasonDraft[w.id] ?? activeRec?.absentReason ?? ''}
+                    disabled={c.role === 'viewer' || locked}
+                    onChange={e => setReasonDraft(m => ({ ...m, [w.id]: e.target.value }))} />
+                  <button className="btn btn-sm btn-primary" disabled={c.role === 'viewer' || locked}
+                    onClick={() => {
+                      const st = pendingAbsent[w.id] ?? activeRec!.status;
+                      const reason = (reasonDraft[w.id] ?? activeRec?.absentReason ?? '').trim();
+                      if (!reason) { c.showToast(L.chutiWajahLazmi); return; }
+                      setStatus(w.id, st, { absentReason: reason });
+                      setPendingAbsent(m => { const n = { ...m }; delete n[w.id]; return n; });
+                    }}>✓ {L.saveGairHaazir}</button>
+                </div>
+                {pendingAbsent[w.id] && !(reasonDraft[w.id] ?? '').trim() && <p className="small" style={{ color: '#DC2626' }}>{L.chutiWajahLazmi}</p>}
+              </div>
             )}
             <div className="att-btns mt">
               {btns.map(b => (
@@ -1796,7 +1880,19 @@ function AttendanceView(c: Ctx) {
             {editId && rec?.id === editId && <AttendanceEditPanel c={c} rec={rec} worker={w} onDone={() => setEditId(null)} />}
           </div>
         );
-      })}
+        };
+        const section = (title: string, list: Worker[]) => list.length > 0 && (
+          <div key={title}>
+            <h3 className="sab-group">{title} ({list.length})</h3>
+            {list.map(renderWorker)}
+          </div>
+        );
+        return <>
+          {section('✓ ' + L.haazirList, groups.present.map(x => x.worker))}
+          {section('✕ ' + L.gairHaazirList, groups.absent.map(x => x.worker))}
+          {section(L.notMarkedYet, groups.unmarked)}
+        </>;
+      })()}
       {!workers.length && <div className="card muted">{L.empty} — {L.addWorker} ({L.people})</div>}
       <div className="day-total">
         <Icon name="wallet" size={24} />
@@ -2418,9 +2514,9 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
   const ledgerCsv = () => {
     const t = buildLedgerRows(state, personId);
     const name = ((owner ?? w)?.name ?? 'ledger').replace(/[^\w\-]+/g, '-');
-    const rows: (string | number)[][] = [[L.date, L.colDetail, L.badli, L.colRate, L.colEarned, L.colPaid, L.colBalance, L.void]];
-    for (const r of t.rows) rows.push([r.date, r.label + (r.detail ? ' ' + r.detail : ''), r.substituteName ?? '', r.rate ?? '', r.voided ? 0 : r.earned, r.voided ? 0 : r.paid, r.balance, r.voided ? 'VOID' : '']);
-    rows.push([L.total, `${L.kulDihaadiyan}: ${fmtDihaadi(t.dihaadi)}`, '', '', t.earned, t.paid, t.balance, '']);
+    const rows: (string | number)[][] = [[L.date, L.colDetail, L.chutiWajah, L.badli, L.colRate, L.colEarned, L.colPaid, L.colBalance, L.void]];
+    for (const r of t.rows) rows.push([r.date, r.label + (r.detail ? ' ' + r.detail : ''), r.absentReason ?? '', r.substituteName ?? '', r.rate ?? '', r.voided ? 0 : r.earned, r.voided ? 0 : r.paid, r.balance, r.voided ? 'VOID' : '']);
+    rows.push([L.total, `${L.kulDihaadiyan}: ${fmtDihaadi(t.dihaadi)}`, '', '', '', t.earned, t.paid, t.balance, '']);
     download(`ledger-${name}-${today()}.csv`, '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
   };
   const statement = () => {
@@ -2602,6 +2698,7 @@ function Ledger(c: Ctx & { personId: string; back: () => void }) {
                   <td className="num">{r.date}<div className="small muted">{weekdayName(r.date, state.settings.lang)}</div></td>
                   <td>{r.kind === 'attendance' ? <span className="chip">{L[r.label as 'full' | 'half' | 'absent' | 'overtime' | 'fraction']}</span> : <b>{r.label}</b>}
                     {r.substituteName && <div className="mt"><span className="chip chip-amber">{L.badli}: {r.substituteName}</span></div>}
+                    {r.absentReason && <div className="mt"><span className="chip chip-red">{L.wajah}: {r.absentReason}</span></div>}
                     {r.detail && <div className="small muted">{r.detail}</div>}</td>
                   <td className="num">{r.rate != null ? fmtRs(r.rate) : '—'}</td>
                   <td className="num">{r.earned ? fmtRs(r.earned) : r.voided && r.amount && r.kind !== 'payment' ? <s>{fmtRs(r.amount)}</s> : '—'}</td>
@@ -2835,6 +2932,7 @@ function MusterRollView(c: Ctx) {
     ${roll.rows.map(r => `<tr><td>${escHtml(r.worker.name)}</td>${r.days.map(d => `<td>${d.code}${d.sub ? '*' : ''}${d.ot ? '+' + d.ot + 'h' : ''}</td>`).join('')}<td>${fmtRs(r.earned)}</td><td>${fmtRs(r.paid)}</td><td>${fmtRs(r.balance)}</td></tr>`).join('')}</table>
     <p>P = ${L.full} · ½ = ${L.half} · A = ${L.absent} · L = ${L.leave} · H = ${L.holiday} · W = ${L.weeklyoff} · D = ${L.double} · * = ${L.badli}</p>
     ${roll.rows.flatMap(r => r.days.map((d, i) => d.sub ? `<p>* ${escHtml(r.worker.name)} — ${i + 1} ${month}: ${L.badli} ${escHtml(d.sub)}</p>` : '')).join('')}
+    ${roll.rows.flatMap(r => r.days.map((d, i) => d.reason ? `<p>${escHtml(r.worker.name)} — ${i + 1} ${month}: ${L.wajah} ${escHtml(d.reason)}</p>` : '')).join('')}
     <p style="margin-top:48px">___________________<br>${L.signature}</p>`);
   return (
     <div className="card mb"><h3><Icon name="calendar" />{L.musterRoll}</h3>
@@ -2855,6 +2953,9 @@ function MusterRollView(c: Ctx) {
       <p className="small muted mt">P = {L.full} · ½ = {L.half} · A = {L.absent} · L = {L.leave} · H = {L.holiday} · W = {L.weeklyoff} · D = {L.double} · * = {L.badli}</p>
       {roll.rows.flatMap(r => r.days.map((d, i) => d.sub ? (
         <p key={r.worker.id + i} className="small mt"><span className="chip chip-amber">*</span> {r.worker.name} — <span className="num">{i + 1} {month}</span>: {L.badli} <b>{d.sub}</b></p>
+      ) : null))}
+      {roll.rows.flatMap(r => r.days.map((d, i) => d.reason ? (
+        <p key={'r' + r.worker.id + i} className="small mt"><span className="chip chip-red">{L.absent}</span> {r.worker.name} — <span className="num">{i + 1} {month}</span>: {L.wajah} <b>{d.reason}</b></p>
       ) : null))}
     </div>
   );
@@ -2993,8 +3094,8 @@ function Report(c: Ctx) {
     (site ? siteWorkers(state, site.id) : []).forEach(w => { const led = workerLedger(state, w.id, site?.id); rows.push([w.name, w.type, led.dihaadi, led.earned, led.paid, led.balance, led.fullDays, led.halfDays]); });
     const lt = laborTotals(state, site?.id);
     rows.push(['Mazdoor+Mistri Total', '', lt.all.dihaadi, lt.all.earned, lt.all.paid, lt.all.baqaya, '', '']);
-    rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Badli (substitute)', 'Rate used', 'Amount']);
-    state.attendance.filter(a => !a.voided && !!site && a.projectId === site.id && siteWorkers(state, site.id).some(w => w.id === a.workerId)).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.substituteName ?? '', a.rateUsed, a.amount]));
+    rows.push([], ['Attendance', 'Worker', 'Date', 'Status', 'Reason for leave', 'Badli (substitute)', 'Rate used', 'Amount']);
+    state.attendance.filter(a => !a.voided && !!site && a.projectId === site.id && siteWorkers(state, site.id).some(w => w.id === a.workerId)).forEach(a => rows.push(['', state.workers.find(w => w.id === a.workerId)?.name ?? '', a.date, a.status, a.absentReason ?? '', a.substituteName ?? '', a.rateUsed, a.amount]));
     download('theke-daar-khata.csv', '﻿' + toCsv(rows), 'text/csv;charset=utf-8');
   };
   const [month, setMonth] = useState(today().slice(0, 7));
@@ -3020,8 +3121,12 @@ function Report(c: Ctx) {
             <div key={cat} className="row wrap"><span className="grow">{catLabel(cat, state.settings.lang)}</span><b className="num">{fmtRs(mr.byCategory[cat])}</b></div>))}
         </div>
       )}
-      <LaborTotalsCard {...c} />
-      {site && <div className="card mb"><h3><Icon name="box" />{L.mushtarka} — {site.name}</h3>
+            <LaborTotalsCard {...c} />
+      {site && (() => { const abs = state.attendance.filter(a => a.projectId === site.id && !a.voided && a.date.startsWith(month) && isGairHaazirStatus(a.status) && siteWorkers(state, site.id).some(w => w.id === a.workerId)).sort((a, b) => a.date.localeCompare(b.date));
+        return <div className="card mb"><h3>✕ {L.gairHaazirList} — {month} <span className="chip chip-red">{abs.length}</span></h3>
+          {abs.map(a => <p key={a.id} className="small"><span className="num">{a.date} · {weekdayName(a.date, state.settings.lang)}</span> · <b>{state.workers.find(w => w.id === a.workerId)?.name}</b> · {L[a.status]}{a.absentReason ? <> — {L.wajah}: <b>{a.absentReason}</b></> : ''}</p>)}
+          {!abs.length && <p className="muted">{L.empty}</p>}
+        </div>; })()} {site && <div className="card mb"><h3><Icon name="box" />{L.mushtarka} — {site.name}</h3>
         <p className="small muted">{L.mushtarkaHint}</p>
         {sharedExpensesOf(state, site.id).map(r => (
           <div key={r.id} className={'row wrap ' + (r.voided ? 'voided' : '')}>

@@ -390,6 +390,30 @@ export function isMalikWorker(state: AppState, w: Worker): boolean {
 /** Is site ke asal worker (supplier shamil, malik-record shamil NAHI). */
 export const siteWorkers = (state: AppState, projectId: string) =>
   activeWorkers(state).filter(w => w.projectId === projectId && !isMalikWorker(state, w));
+
+/* ===== Haazir / Gair Haazir alag (v1.8.8, user order) =====
+ * "jis din ki hazri lagi hy bas us mein woh hi ay, ek alg gair hazer
+ * ki attadace ho ur us mein yah zaro ho ky kis wja sy aj chuti ki hy"
+ * Haazir = full/half/overtime/fraction/double. Gair haazir = absent/
+ * leave/holiday/weeklyoff. Nayi absent/leave par chuti ki wajah LAZMI;
+ * purani absent baghair wajah ke waisi hi rehti hai (hisaab nahi badalta). */
+export const isPresentStatus = (st: AttStatus) => ['full','half','overtime','fraction','double'].includes(st);
+export const isGairHaazirStatus = (st: AttStatus) => ['absent','leave','holiday','weeklyoff'].includes(st);
+export const needsAbsentReason = (st: AttStatus) => st === 'absent' || st === 'leave';
+/** Us din ki teen alag lists — sirf is site ke daily bande, malik kabhi nahi. */
+export function dayAttendanceGroups(state: AppState, date: string, projectId: string) {
+  const workers = siteWorkers(state, projectId).filter(w => w.kind === 'daily' && w.type !== 'supplier');
+  const present: { worker: Worker; rec: Attendance }[] = [];
+  const absent: { worker: Worker; rec: Attendance }[] = [];
+  const unmarked: Worker[] = [];
+  for (const w of workers) {
+    const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
+    if (!rec) unmarked.push(w);
+    else if (isPresentStatus(rec.status)) present.push({ worker: w, rec });
+    else absent.push({ worker: w, rec });
+  }
+  return { present, absent, unmarked };
+}
 /** Naya member add karte waqt: yeh naam is site ke malik ka hai? */
 export function malikNameMatch(state: AppState, projectId: string, name: string, phone: string) {
   const project = state.projects.find(p => p.id === projectId);
@@ -524,6 +548,8 @@ export interface LedgerRow {
   amount: number; earned: number; paid: number; balance: number; voided: boolean;
   /** Badli banda who actually went that day (mazdoor/helper only); money stays in this khata. */
   substituteName?: string;
+  /** Gair haazir/chuti ki wajah (sirf is bande ke apne khate mein). */
+  absentReason?: string;
 }
 export interface LedgerTable {
   rows: LedgerRow[]; earned: number; paid: number; balance: number; dihaadi: number;
@@ -557,7 +583,7 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
   for (const a of state.attendance.filter(a => a.workerId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
     const detail = a.status === 'overtime' ? `+${a.overtimeHours ?? 0}h`
       : a.status === 'fraction' && a.fraction ? `×${a.fraction}` : (a.note ?? '');
-    events.push({ date: a.date, order: 0, row: { id: a.id, kind: 'attendance', date: a.date, label: a.status, detail, rate: a.rateUsed, amount: a.amount, earned: a.voided ? 0 : a.amount, paid: 0, voided: !!a.voided, substituteName: a.substituteName } });
+    events.push({ date: a.date, order: 0, row: { id: a.id, kind: 'attendance', date: a.date, label: a.status, detail, rate: a.rateUsed, amount: a.amount, earned: a.voided ? 0 : a.amount, paid: 0, voided: !!a.voided, substituteName: a.substituteName, absentReason: a.absentReason } });
   }
   for (const e of state.expenses.filter(e => e.supplierId === w.id).sort((x, y) => x.date.localeCompare(y.date))) {
     events.push({ date: e.date, order: 1, row: { id: e.id, kind: 'expense', date: e.date, label: e.category, detail: e.note ?? '', rate: null, amount: e.amount, earned: e.voided ? 0 : e.amount, paid: 0, voided: e.voided } });
@@ -583,7 +609,7 @@ export function buildLedgerRows(state: AppState, personId: string): LedgerTable 
  * date's amount is recalculated with that date's rate, never today's rate.
  * Editing also revives a voided record (voided=false).
  */
-export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string; substituteName?: string; otMultiplier?: number; leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean }): Attendance {
+export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; fraction?: number; overtimeHours?: number; overtimeHourRate?: number; note?: string; substituteName?: string; absentReason?: string; otMultiplier?: number; leavePaid?: boolean; holidayPaid?: boolean; weeklyOffPaid?: boolean }): Attendance {
   const amount = attendanceAmount(edit.status, rec.rateUsed, {
     fraction: edit.fraction ?? rec.fraction,
     overtimeHours: edit.overtimeHours ?? rec.overtimeHours ?? 1,
@@ -601,6 +627,9 @@ export function applyAttendanceEdit(rec: Attendance, edit: { status: AttStatus; 
     // Badli banda: only touched when the edit carries the field; '' clears it
     // (back to the person himself). Amount/balance never depend on it.
     substituteName: 'substituteName' in edit ? (edit.substituteName?.trim() || undefined) : rec.substituteName,
+    absentReason: needsAbsentReason(edit.status)
+      ? ('absentReason' in edit ? (edit.absentReason?.trim() || undefined) : rec.absentReason)
+      : undefined,
     amount,
     voided: false,
   };
@@ -620,7 +649,7 @@ export function removedItems(state: AppState, projectId?: string): RemovedItem[]
   const items: RemovedItem[] = [];
   for (const a of state.attendance.filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(a.workerId);
-    items.push({ collection: 'attendance', id: a.id, date: a.date, person, label: a.status, detail: [a.substituteName ? `Badli: ${a.substituteName}` : '', a.note ?? ''].filter(Boolean).join(' · '), amount: a.amount, voidedAt: voidedAt(person, a.date) });
+    items.push({ collection: 'attendance', id: a.id, date: a.date, person, label: a.status, detail: [a.substituteName ? `Badli: ${a.substituteName}` : '', a.absentReason ? `Wajah: ${a.absentReason}` : '', a.note ?? ''].filter(Boolean).join(' · '), amount: a.amount, voidedAt: voidedAt(person, a.date) });
   }
   for (const p of state.workerPayments.filter(x => x.voided && inSite(x.projectId))) {
     const person = nameOf(p.workerId);
@@ -688,15 +717,15 @@ export function fmtDateWeek(date: string, lang: 'ur' | 'en'): string {
  * Settlement-locked / pay-run-locked dates are skipped with a count. */
 
 export type BackfillMode = 'copy' | 'range';
-export type BackfillDayAction = 'create' | 'existing' | 'locked' | 'skipped-sunday' | 'no-source';
+export type BackfillDayAction = 'create' | 'existing' | 'locked' | 'skipped-sunday' | 'no-source' | 'no-reason';
 export interface BackfillDay {
-  date: string; status: AttStatus; fraction?: number; overtimeHours?: number;
+  date: string; status: AttStatus; fraction?: number; overtimeHours?: number; absentReason?: string;
   rate: number; amount: number; action: BackfillDayAction;
 }
 export interface BackfillPlan {
   workerId: string; mode: BackfillMode; from: string; to: string; sourceWorkerId?: string;
   days: BackfillDay[]; createCount: number; existingCount: number; lockedCount: number;
-  skippedSundayCount: number; noSourceCount: number; totalAmount: number; truncated: boolean;
+  skippedSundayCount: number; noSourceCount: number; noReasonCount: number; totalAmount: number; truncated: boolean;
 }
 
 /** Inclusive YYYY-MM-DD list (UTC, so timezone never shifts a day). Capped at 366 days. */
@@ -720,7 +749,7 @@ export function isAttendanceLocked(state: AppState, workerId: string, date: stri
 
 export function planBackfill(state: AppState, opts: {
   workerId: string; from: string; to: string; mode: BackfillMode;
-  status?: AttStatus; skipSundays?: boolean; sourceWorkerId?: string;
+  status?: AttStatus; skipSundays?: boolean; sourceWorkerId?: string; absentReason?: string;
 }): BackfillPlan {
   const w = state.workers.find(x => x.id === opts.workerId);
   const { dates, truncated } = dateRange(opts.from, opts.to);
@@ -729,11 +758,12 @@ export function planBackfill(state: AppState, opts: {
     const rate = w ? rateForDate(state.rateHistory, w.id, date, w.dailyRate) : 0;
     let status: AttStatus = opts.status ?? 'full';
     let fraction: number | undefined; let overtimeHours: number | undefined;
+    let absentReason: string | undefined = opts.absentReason?.trim() || undefined;
     let action: BackfillDayAction = 'create';
     if (opts.mode === 'copy') {
       const src = state.attendance.find(a => a.workerId === opts.sourceWorkerId && a.date === date && !a.voided);
       if (!src) action = 'no-source';
-      else { status = src.status; fraction = src.fraction; overtimeHours = src.overtimeHours; }
+      else { status = src.status; fraction = src.fraction; overtimeHours = src.overtimeHours; absentReason = src.absentReason ?? absentReason; }
     } else if (opts.skipSundays && weekdayOf(date) === 0) {
       action = 'skipped-sunday';
     }
@@ -741,19 +771,21 @@ export function planBackfill(state: AppState, opts: {
       // Any existing record (even voided/removed) is left untouched — never overwrite silently.
       if (state.attendance.some(a => a.workerId === opts.workerId && a.date === date)) action = 'existing';
       else if (isAttendanceLocked(state, opts.workerId, date)) action = 'locked';
+      // Nayi gair haazir/chuti baghair wajah ke nahi lagegi (user order).
+      else if (needsAbsentReason(status) && !absentReason) action = 'no-reason';
     }
     const amount = action === 'create' && w ? attendanceAmount(status, rate, {
       fraction, overtimeHours,
       overtimeHourRate: status === 'overtime' ? (w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier)) : undefined,
       otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid,
     }) : 0;
-    return { date, status, fraction, overtimeHours, rate, amount, action };
+    return { date, status, fraction, overtimeHours, absentReason: needsAbsentReason(status) ? absentReason : undefined, rate, amount, action };
   });
   const count = (a: BackfillDayAction) => days.filter(d => d.action === a).length;
   return {
     workerId: opts.workerId, mode: opts.mode, from: opts.from, to: opts.to, sourceWorkerId: opts.sourceWorkerId,
     days, createCount: count('create'), existingCount: count('existing'), lockedCount: count('locked'),
-    skippedSundayCount: count('skipped-sunday'), noSourceCount: count('no-source'),
+    skippedSundayCount: count('skipped-sunday'), noSourceCount: count('no-source'), noReasonCount: count('no-reason'),
     totalAmount: sum(days.map(d => d.amount)), truncated,
   };
 }
@@ -773,7 +805,7 @@ export function applyBackfillPlan(state: AppState, plan: BackfillPlan): string[]
       id, workerId: w.id, projectId: w.projectId, date: d.date, status: d.status,
       fraction: d.fraction, overtimeHours: d.overtimeHours,
       overtimeHourRate: d.status === 'overtime' ? (w.overtimeHourRate ?? otHourRate(d.rate, state.settings.payRules.otMultiplier)) : undefined,
-      rateUsed: d.rate, amount: d.amount, note: 'Backfill', voided: false,
+      rateUsed: d.rate, amount: d.amount, note: 'Backfill', absentReason: d.absentReason, voided: false,
     });
   }
   return ids;
@@ -799,15 +831,16 @@ export function voidAttendanceBatch(state: AppState, ids: string[]): number {
  * previous records (new ones voided, never hard-deleted). */
 
 export type BatchAttStatus = 'full' | 'half' | 'absent';
-export interface BatchAttRow { workerId: string; marked: boolean; status: AttStatus }
+export interface BatchAttRow { workerId: string; marked: boolean; status: AttStatus; absentReason?: string }
 export interface BatchAttPlanRow {
   workerId: string; name: string; type: Worker['type']; marked: boolean; status: AttStatus;
   rate: number; amount: number; existingStatus?: AttStatus; existingVoided: boolean;
   substituteName?: string; locked: boolean;
+  absentReason?: string; missingReason: boolean;
 }
 export interface BatchAttPlan {
   date: string; rows: BatchAttPlanRow[];
-  markedCount: number; totalAmount: number; lockedNames: string[];
+  markedCount: number; totalAmount: number; lockedNames: string[]; missingReasonNames: string[];
 }
 
 /** Everyone who can appear in the one-click list: active daily mistri + mazdoor/helper. */
@@ -820,7 +853,7 @@ export const batchAttendanceWorkers = (state: AppState, projectId?: string) =>
 export function defaultBatchRows(state: AppState, date: string, projectId?: string): BatchAttRow[] {
   return batchAttendanceWorkers(state, projectId).map(w => {
     const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
-    return { workerId: w.id, marked: true, status: rec?.status ?? 'full' };
+    return { workerId: w.id, marked: true, status: rec?.status ?? 'full', absentReason: rec?.absentReason };
   });
 }
 
@@ -838,8 +871,15 @@ export function planBatchAttendance(state: AppState, date: string, rows: BatchAt
           overtimeHourRate: existing?.overtimeHourRate ?? w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier),
           otMultiplier: pr.otMultiplier, leavePaid: pr.leavePaid, holidayPaid: pr.holidayPaid, weeklyOffPaid: pr.weeklyOffPaid,
         });
+    const absentReason = needsAbsentReason(r.status)
+      ? (r.absentReason?.trim() || (existing && !existing.voided && existing.status === r.status ? existing.absentReason : undefined))
+      : undefined;
+    // Purani absent (usi status, baghair wajah) waisi hi — nayi absent par wajah lazmi.
+    const missingReason = r.marked && needsAbsentReason(r.status) && !absentReason
+      && !(existing && !existing.voided && existing.status === r.status);
     return [{
       workerId: w.id, name: w.name, type: w.type, marked: r.marked, status: r.status,
+      absentReason, missingReason,
       rate, amount, existingStatus: existing && !existing.voided ? existing.status : undefined,
       existingVoided: !!existing?.voided, substituteName: existing?.substituteName,
       locked: r.marked && isAttendanceLocked(state, w.id, date),
@@ -850,12 +890,13 @@ export function planBatchAttendance(state: AppState, date: string, rows: BatchAt
     markedCount: planRows.filter(r => r.marked).length,
     totalAmount: sum(planRows.map(r => r.amount)),
     lockedNames: planRows.filter(r => r.locked).map(r => r.name),
+    missingReasonNames: planRows.filter(r => r.missingReason).map(r => r.name),
   };
 }
 
 export interface BatchAttSnapshot { id: string; previous: Attendance | null }
 export interface BatchAttResult {
-  ok: boolean; lockedNames: string[]; appliedCount: number; totalAmount: number;
+  ok: boolean; lockedNames: string[]; missingReasonNames?: string[]; appliedCount: number; totalAmount: number;
   snapshot: BatchAttSnapshot[];
 }
 
@@ -864,6 +905,9 @@ export function applyBatchAttendance(state: AppState, date: string, rows: BatchA
   const plan = planBatchAttendance(state, date, rows);
   if (plan.lockedNames.length) {
     return { ok: false, lockedNames: plan.lockedNames, appliedCount: 0, totalAmount: 0, snapshot: [] };
+  }
+  if (plan.missingReasonNames.length) {
+    return { ok: false, lockedNames: [], missingReasonNames: plan.missingReasonNames, appliedCount: 0, totalAmount: 0, snapshot: [] };
   }
   const pr = state.settings.payRules;
   const snapshot: BatchAttSnapshot[] = [];
@@ -880,7 +924,7 @@ export function applyBatchAttendance(state: AppState, date: string, rows: BatchA
         ? (existing?.overtimeHourRate ?? w.overtimeHourRate ?? otHourRate(r.rate, pr.otMultiplier))
         : existing?.overtimeHourRate,
       rateUsed: r.rate, amount: r.amount,
-      note: existing?.note, substituteName: existing?.substituteName, // badli naam mehfooz
+      note: existing?.note, substituteName: existing?.substituteName, absentReason: r.absentReason, // badli naam + chuti wajah mehfooz
       voided: false, // voided record revive ho jata hai
     };
     if (existing) Object.assign(existing, rec);
@@ -1072,6 +1116,8 @@ export function buildMessage(state: AppState, personId: string, date: string, to
   const w = state.workers.find(x => x.id === personId);
   if (!w) return null;
   const led = workerLedger(state, w.id);
+  const dayRec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
+  const ownAbsentReason = dayRec && needsAbsentReason(dayRec.status) ? (dayRec.absentReason ?? '') : '';
   const key: TemplateKey = w.type === 'supplier' ? 'supplier' : w.type === 'mistri' ? 'mistri' : 'worker';
   const vars = {
     name: w.name, date,
@@ -1080,9 +1126,13 @@ export function buildMessage(state: AppState, personId: string, date: string, to
     rate: fmtRs(w.dailyRate), earned: fmtRs(led.earned), paid: fmtRs(led.paid),
     advance: fmtRs(led.advance), balance: fmtRs(led.balance),
     bought: fmtRs(led.earned), remaining: fmtRs(led.balance),
-    contract_total: fmtRs(w.contractTotal ?? 0), contractor_name: sig, owner_name: appOwner.name, owner_email: appOwner.email,
+    contract_total: fmtRs(w.contractTotal ?? 0), absent_reason: ownAbsentReason, contractor_name: sig, owner_name: appOwner.name, owner_email: appOwner.email,
   };
-  return { text: withOwnerSig(renderTemplate(state.settings.templates[key][w.lang], vars)), name: w.name, phone: w.phone, lang: w.lang };
+  let text = renderTemplate(state.settings.templates[key][w.lang], vars);
+  // Sirf is bande ki apni chuti wajah, sirf usi ke message mein.
+  if (ownAbsentReason && !state.settings.templates[key][w.lang].includes('{absent_reason}'))
+    text += w.lang === 'ur' ? `\nچھٹی کی وجہ: ${ownAbsentReason}` : w.lang === 'roman' ? `\nChuti ki wajah: ${ownAbsentReason}` : `\nReason for leave: ${ownAbsentReason}`;
+  return { text: withOwnerSig(text), name: w.name, phone: w.phone, lang: w.lang };
 }
 
 export const DEFAULT_TEMPLATES: AppState['settings']['templates'] = {
@@ -1208,11 +1258,11 @@ export function musterRoll(state: AppState, projectId: string, month: string) {
   const daysInMonth = new Date(Date.UTC(y, m, 0)).getUTCDate();
   const workers = state.workers.filter(w => !w.archived && w.kind === 'daily' && w.type !== 'supplier' && !isMalikWorker(state, w) && w.projectId === projectId);
   const rows = workers.map(w => {
-    const days: { code: string; ot: number; sub?: string }[] = [];
+    const days: { code: string; ot: number; sub?: string; reason?: string }[] = [];
     for (let d = 1; d <= daysInMonth; d++) {
       const date = `${month}-${String(d).padStart(2, '0')}`;
       const rec = state.attendance.find(a => a.workerId === w.id && a.date === date && !a.voided);
-      days.push(rec ? { code: musterCode(rec.status), ot: rec.status === 'overtime' ? (rec.overtimeHours ?? 0) : 0, sub: rec.substituteName } : { code: '', ot: 0 });
+      days.push(rec ? { code: musterCode(rec.status), ot: rec.status === 'overtime' ? (rec.overtimeHours ?? 0) : 0, sub: rec.substituteName, reason: rec.absentReason } : { code: '', ot: 0 });
     }
     const led = workerLedger(state, w.id);
     const earned = sum(state.attendance.filter(a => a.workerId === w.id && !a.voided && a.date.startsWith(month)).map(a => a.amount));
@@ -1312,6 +1362,9 @@ export function decideApproval(state: AppState, id: string, approve: boolean, de
       continue;
     }
     if (!item.newStatus) continue;
+    // Nayi gair haazir baghair wajah ke approval se bhi nahi lagegi.
+    if (needsAbsentReason(item.newStatus) && !item.absentReason?.trim()
+      && !(existing && !existing.voided && existing.status === item.newStatus)) continue;
     const rate = resolveAttendanceRate(existing, state.rateHistory, w, item.date);
     const pr = state.settings.payRules;
     const otRate = w.overtimeHourRate ?? otHourRate(rate, pr.otMultiplier);
@@ -1327,6 +1380,7 @@ export function decideApproval(state: AppState, id: string, approve: boolean, de
       }),
       note: item.note ?? existing?.note,
       substituteName: w.type === 'mistri' ? undefined : (item.substituteName ?? existing?.substituteName),
+      absentReason: needsAbsentReason(item.newStatus) ? (item.absentReason?.trim() || existing?.absentReason) : undefined,
       voided: false,
     };
     if (existing) Object.assign(existing, rec); else state.attendance.push(rec);

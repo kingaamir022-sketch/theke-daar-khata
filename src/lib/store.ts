@@ -80,7 +80,7 @@ export function demoState(): AppState {
   for (let i = 5; i >= 1; i--) {
     for (const [wid, rate, st] of plan) {
       const status = i === 3 && wid === maz2 ? 'absent' : st;
-      s.attendance.push({ id: uid(), workerId: wid, projectId, date: d(-i), status, rateUsed: rate, amount: attendanceAmount(status, rate) });
+      s.attendance.push({ id: uid(), workerId: wid, projectId, date: d(-i), status, rateUsed: rate, amount: attendanceAmount(status, rate), absentReason: status === 'absent' ? 'Bimar (demo)' : undefined });
     }
   }
   s.ownerPayments = [{ id: uid(), projectId, ownerId, date: d(-10), amount: 300000, method: 'Cash', note: 'Pehli qist (demo)', voided: false }];
