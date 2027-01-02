@@ -1,7 +1,7 @@
 {
   "name": "theke-daar-khata",
   "private": true,
-  "version": "1.8.8",
+  "version": "1.8.9",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -37,7 +37,7 @@
   },
   "main": "desktop/main.cjs",
   "author": "Muhammad Aamir",
-  "description": "Theke Daar Khata \u2014 contractor accounting, attendance and WhatsApp khata (offline)",
+  "description": "Theke Daar Khata — contractor accounting, attendance and WhatsApp khata (offline)",
   "build": {
     "appId": "com.thekedarkhata.app",
     "productName": "Theke Daar Khata",
@@ -54,7 +54,8 @@
         "nsis",
         "portable"
       ],
-      "icon": "build/icon.png"
+      "icon": "build/icon.png",
+      "publisherName": "Muhammad Aamir"
     },
     "nsis": {
       "oneClick": true,
@@ -65,6 +66,7 @@
     },
     "portable": {
       "artifactName": "Theke-Daar-Khata-Portable-${version}.exe"
-    }
+    },
+    "copyright": "Copyright © Muhammad Aamir"
   }
 }

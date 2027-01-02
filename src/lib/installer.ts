@@ -27,8 +27,13 @@ export function chooseInstallFlow(opts: {
   if (!opts.hasUrl || opts.platform === 'web') return 'web-refresh';
   // Android par pehle guide sheet (Chrome se download + Open + Install),
   // taake permission usi app (Chrome) ko mile jis se APK khule.
-  if (opts.platform === 'android') return 'browser-guide';
-  return 'browser-download';
+  // Windows par bhi pehle guide sheet (v1.8.9, user screenshot): Setup
+  // EXE par code-signing certificate nahi, is liye Edge "isn't commonly
+  // downloaded" warning deta hai aur sirf "See more" dikhta hai — user
+  // atak gaya. Guide pehle se bata deti hai: See more -> Keep ->
+  // Keep anyway -> file kholein. Certificate paiso wala hai, zero
+  // budget mein warning khatam karna mumkin nahi, guide hi asal hal hai.
+  return 'browser-guide';
 }
 
 /**

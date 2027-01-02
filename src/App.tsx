@@ -562,7 +562,7 @@ function UpdateButton({ info, L, showToast, applyUpdateInfo }: { info: UpdateInf
       showToast(L.updateLinkBad); return;
     }
     window.open(dl.url, '_blank', 'noopener');
-    showToast(L.installStarting);
+    showToast(dl.platform === 'windows' ? L.installStartingPc : L.installStarting);
   };
   // v1.6.2 PC bug fix: click par pehle FRESH check — cached purana
   // version (masalan chipka hua v1.2.0 banner) kabhi download nahi hoga,
@@ -597,13 +597,13 @@ function UpdateButton({ info, L, showToast, applyUpdateInfo }: { info: UpdateInf
       </button>
       {guide && (
         <div className="sheet-overlay" role="dialog" aria-modal="true" onClick={() => setGuide(false)}>
-          <div className="sheet-card" onClick={e => e.stopPropagation()}>
-            <h3><Icon name="download" />{L.installGuideTitle}</h3>
-            <p>{L.installGuideBody}</p>
-            <p className="small muted">{L.playProtectNote}</p>
+          <div className="sheet-card" dir={liveInfo.platform === 'windows' ? 'ltr' : undefined} onClick={e => e.stopPropagation()}>
+            <h3><Icon name="download" />{liveInfo.platform === 'windows' ? L.pcGuideTitle : L.installGuideTitle}</h3>
+            <p>{liveInfo.platform === 'windows' ? L.pcGuideBody : L.installGuideBody}</p>
+            <p className="small muted">{liveInfo.platform === 'windows' ? L.pcGuideNote : L.playProtectNote}</p>
             <div className="row wrap mt">
               <button className="btn btn-accent" disabled={busy} onClick={() => void start(true)}>
-                <Icon name="download" />{L.downloadInChrome} — v{liveInfo.version}</button>
+                <Icon name="download" />{liveInfo.platform === 'windows' ? L.downloadPc : L.downloadInChrome} — v{liveInfo.version}</button>
               <button className="btn" onClick={() => setGuide(false)}>{L.close}</button>
             </div>
           </div>
@@ -3502,7 +3502,7 @@ function Settings(c: Ctx) {
           {c.updateInfo?.status === 'update' && <> · <span className="chip chip-amber">{L.updateAvailable} — <span className="num">v{c.updateInfo.version}</span></span></>}
         </p>
         {platform === 'web' && c.updateInfo?.status !== 'update' && <p className="small muted">{L.upToDate} ✓</p>}
-        <p className="small muted">{L.firstInstallGuide}</p>
+        <p className="small muted">{platform === 'windows' ? L.firstInstallGuidePc : L.firstInstallGuide}</p>
         {updateMsg && <p className="small" role="status">{updateMsg}</p>}
         <div className="row wrap">
           {c.updateInfo?.status === 'update' && <UpdateButton info={c.updateInfo} L={L} showToast={c.showToast} applyUpdateInfo={c.applyUpdateInfo} />}
@@ -3517,7 +3517,7 @@ function Settings(c: Ctx) {
           }}><Icon name="download" />{updateChecking ? L.checkingUpdate : L.updateCheck}</button>
         </div>
         <p className="small muted">{L.updateDataSafe}</p>
-        <p className="small muted">{L.playProtectNote}</p>
+        <p className="small muted">{platform === 'windows' ? L.pcGuideNote : L.playProtectNote}</p>
       </div>
       <div className="card mb security-card"><h3><Icon name="lock" />{L.security}</h3>
         <ul className="security-list">
